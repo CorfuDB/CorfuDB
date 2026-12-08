@@ -15,7 +15,16 @@ import java.io.OutputStreamWriter;
 import java.util.UUID;
 
 /**
- * Created by mwei on 2/10/16.
+ * JSON serializer backed by Gson that stores the runtime class name in the wire format.
+ *
+ * <p><b>GraalVM native-image compatibility note:</b>
+ * The {@code deserialize} path calls {@code Class.forName(className)} where {@code className}
+ * is read from the serialized payload at runtime. Because the set of possible class names is
+ * open-ended, this cannot be statically enumerated in {@code reflect-config.json} and the
+ * serializer is therefore <em>not supported</em> in native-image mode.
+ *
+ * <p>In native-image deployments, application objects that would otherwise flow through
+ * this serializer should instead use Protobuf or Kryo with statically-registered classes.
  */
 @Slf4j
 public class JsonSerializer implements ISerializer {
@@ -26,6 +35,15 @@ public class JsonSerializer implements ISerializer {
 
     public JsonSerializer(byte type) {
         this.type = type;
+    }
+
+    /**
+     * Returns {@code true} when running inside or building a GraalVM native image.
+     * GraalVM sets {@code org.graalvm.nativeimage.imagecode} to {@code "runtime"} at
+     * execution time and {@code "buildtime"} during image generation.
+     */
+    private static boolean isNativeImage() {
+        return System.getProperty("org.graalvm.nativeimage.imagecode") != null;
     }
 
     @Override
@@ -41,6 +59,12 @@ public class JsonSerializer implements ISerializer {
      */
     @Override
     public Object deserialize(ByteBuf b, CorfuRuntime rt) {
+        if (isNativeImage()) {
+            throw new UnsupportedOperationException(
+                    "JsonSerializer.deserialize() is not supported in GraalVM native-image mode. "
+                    + "Migrate application objects to Protobuf or Kryo serialization.");
+        }
+
         int classNameLength = b.readShort();
         byte[] classNameBytes = new byte[classNameLength];
         b.readBytes(classNameBytes, 0, classNameLength);

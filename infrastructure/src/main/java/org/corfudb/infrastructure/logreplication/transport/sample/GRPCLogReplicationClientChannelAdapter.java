@@ -13,6 +13,7 @@ import org.corfudb.infrastructure.logreplication.infrastructure.ClusterDescripto
 import org.corfudb.infrastructure.logreplication.infrastructure.NodeDescriptor;
 import org.corfudb.infrastructure.logreplication.runtime.LogReplicationClientRouter;
 import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapterFactory;
 import org.corfudb.runtime.proto.service.CorfuMessage.RequestMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.util.NodeLocator;
@@ -239,5 +240,24 @@ public class GRPCLogReplicationClientChannelAdapter extends IClientChannelAdapte
     @Override
     public void resetRemoteLeader() {
         // No-op
+    }
+
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements IClientChannelAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return GRPCLogReplicationClientChannelAdapter.class.getName();
+        }
+
+        @Override
+        public IClientChannelAdapter create(String localClusterId,
+                                            ClusterDescriptor remoteClusterDescriptor,
+                                            LogReplicationClientRouter router) {
+            return new GRPCLogReplicationClientChannelAdapter(
+                    localClusterId, remoteClusterDescriptor, router);
+        }
     }
 }

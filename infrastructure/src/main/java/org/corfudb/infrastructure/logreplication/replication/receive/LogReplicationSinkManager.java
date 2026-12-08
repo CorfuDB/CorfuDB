@@ -10,6 +10,7 @@ import org.corfudb.common.util.ObservableValue;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.LogReplicationConfig;
 import org.corfudb.infrastructure.logreplication.infrastructure.plugins.ISnapshotSyncPlugin;
+import org.corfudb.infrastructure.logreplication.infrastructure.plugins.ISnapshotSyncPluginFactory;
 import org.corfudb.infrastructure.logreplication.infrastructure.plugins.LogReplicationPluginConfig;
 import org.corfudb.runtime.CorfuRuntime;
 import org.corfudb.runtime.LogReplication;
@@ -27,15 +28,15 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
 import java.io.IOException;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.ServiceLoader;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.StreamSupport;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getUUID;
 import static org.corfudb.protocols.CorfuProtocolCommon.getUuidMsg;
@@ -213,15 +214,15 @@ public class LogReplicationSinkManager implements DataReceiver {
 
     private ISnapshotSyncPlugin getOnSnapshotSyncPlugin() {
         LogReplicationPluginConfig config = new LogReplicationPluginConfig(pluginConfigFilePath);
-        File jar = new File(config.getSnapshotSyncPluginJARPath());
-        try (URLClassLoader child = new URLClassLoader(new URL[]{jar.toURI().toURL()}, this.getClass().getClassLoader())) {
-            Class plugin = Class.forName(config.getSnapshotSyncPluginCanonicalName(), true, child);
-            return (ISnapshotSyncPlugin) plugin.getDeclaredConstructor(CorfuRuntime.class)
-                    .newInstance(runtime);
-        } catch (Throwable t) {
-            log.error("Fatal error: Failed to get snapshot sync plugin {}", config.getSnapshotSyncPluginCanonicalName(), t);
-            throw new UnrecoverableCorfuError(t);
-        }
+        String pluginClassName = config.getSnapshotSyncPluginCanonicalName();
+
+        return StreamSupport.stream(
+                ServiceLoader.load(ISnapshotSyncPluginFactory.class).spliterator(), false)
+                .filter(f -> f.getPluginClassName().equals(pluginClassName))
+                .findFirst()
+                .map(f -> f.create(runtime))
+                .orElseThrow(() -> new UnrecoverableCorfuError(
+                        "No ISnapshotSyncPluginFactory registered for: " + pluginClassName));
     }
 
     /**

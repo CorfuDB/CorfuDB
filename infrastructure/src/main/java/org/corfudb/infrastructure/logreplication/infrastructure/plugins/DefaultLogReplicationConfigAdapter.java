@@ -25,4 +25,20 @@ public class DefaultLogReplicationConfigAdapter implements ILogReplicationVersio
     public String getPinnedClusterVersion(TxnContext txnContext) {
         return latestVer;
     }
+
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements ILogReplicationVersionAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return DefaultLogReplicationConfigAdapter.class.getName();
+        }
+
+        @Override
+        public ILogReplicationVersionAdapter create(CorfuRuntime runtime) {
+            return new DefaultLogReplicationConfigAdapter(runtime);
+        }
+    }
 }

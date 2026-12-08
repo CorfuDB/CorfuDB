@@ -11,6 +11,7 @@ import org.corfudb.infrastructure.IServerRouter;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.infrastructure.plugins.LogReplicationPluginConfig;
 import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapterFactory;
 import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuError;
 import org.corfudb.runtime.proto.service.CorfuMessage.HeaderMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.RequestMsg;
@@ -18,13 +19,12 @@ import org.corfudb.runtime.proto.service.CorfuMessage.RequestPayloadMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.view.Layout;
 
-import java.io.File;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ServiceLoader;
+import java.util.stream.StreamSupport;
 
 /**
  * This class represents the Corfu interface to route incoming messages from external adapters when
@@ -75,18 +75,17 @@ public class LogReplicationServerRouter implements IServerRouter {
     }
 
     private IServerChannelAdapter getAdapter(ServerContext serverContext) {
+        LogReplicationPluginConfig config =
+                new LogReplicationPluginConfig(serverContext.getPluginConfigFilePath());
+        String adapterClassName = config.getTransportServerClassCanonicalName();
 
-        LogReplicationPluginConfig config = new LogReplicationPluginConfig(serverContext.getPluginConfigFilePath());
-        File jar = new File(config.getTransportAdapterJARPath());
-
-        try (URLClassLoader child = new URLClassLoader(new URL[]{jar.toURI().toURL()}, this.getClass().getClassLoader())) {
-            Class adapter = Class.forName(config.getTransportServerClassCanonicalName(), true, child);
-            return (IServerChannelAdapter) adapter.getDeclaredConstructor(
-                    ServerContext.class, LogReplicationServerRouter.class).newInstance(serverContext, this);
-        } catch (Exception e) {
-            log.error("Fatal error: Failed to create serverAdapter", e);
-            throw new UnrecoverableCorfuError(e);
-        }
+        return StreamSupport.stream(
+                ServiceLoader.load(IServerChannelAdapterFactory.class).spliterator(), false)
+                .filter(f -> f.getAdapterClassName().equals(adapterClassName))
+                .findFirst()
+                .map(f -> f.create(serverContext, this))
+                .orElseThrow(() -> new UnrecoverableCorfuError(
+                        "No IServerChannelAdapterFactory registered for: " + adapterClassName));
     }
 
     // ============ IServerRouter Methods =============

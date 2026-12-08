@@ -17,6 +17,7 @@ import org.corfudb.common.config.ConfigParamNames;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.runtime.LogReplicationServerRouter;
 import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapterFactory;
 import org.corfudb.protocols.wireprotocol.NettyCorfuMessageDecoder;
 import org.corfudb.protocols.wireprotocol.NettyCorfuMessageEncoder;
 import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuInterruptedError;
@@ -270,6 +271,23 @@ public class NettyLogReplicationServerChannelAdapter extends IServerChannelAdapt
          * @param serverBootstrap The {@link ServerBootstrap} to configure.
          */
         void configure(ServerBootstrap serverBootstrap);
+    }
+
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements IServerChannelAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return NettyLogReplicationServerChannelAdapter.class.getName();
+        }
+
+        @Override
+        public IServerChannelAdapter create(ServerContext serverContext,
+                                            LogReplicationServerRouter router) {
+            return new NettyLogReplicationServerChannelAdapter(serverContext, router);
+        }
     }
 
 }
