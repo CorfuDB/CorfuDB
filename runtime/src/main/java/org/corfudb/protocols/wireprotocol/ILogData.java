@@ -6,8 +6,6 @@ import org.corfudb.runtime.CorfuRuntime;
 
 import java.util.UUID;
 
-import static java.lang.Math.toIntExact;
-
 /**
  * An interface to log data entries.
  * Log data entries represent data stored in the actual log,
@@ -125,8 +123,8 @@ public interface ILogData extends IMetadata, Comparable<ILogData> {
     int getSizeEstimate();
 
     default int getTotalSize() {
-        int metaDadaSize = toIntExact(Memory.sizeOf.deepSizeOf(getMetadataMap()));
-        return Math.addExact(getSizeEstimate(), metaDadaSize);
+        int metaDataSize = Memory.metadataSize(getMetadataMap());
+        return Math.addExact(getSizeEstimate(), metaDataSize);
     }
 
     /**
