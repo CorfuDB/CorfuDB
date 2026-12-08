@@ -14,6 +14,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.corfudb.common.compression.Codec;
 import org.corfudb.protocols.logprotocol.CheckpointEntry;
+import org.corfudb.protocols.wireprotocol.DataType;
 import org.corfudb.protocols.wireprotocol.ITypedEnum;
 import org.corfudb.protocols.wireprotocol.PayloadConstructor;
 import org.corfudb.protocols.wireprotocol.SequencerMetrics;
@@ -345,6 +346,7 @@ public final class CorfuProtocolCommon {
                     })
                     .put(CheckpointEntry.CheckpointEntryType.class,
                             x -> CheckpointEntry.CheckpointEntryType.typeMap.get(x.readByte()))
+                    .put(DataType.class, x -> DataType.typeMap.get(x.readByte()))
                     .put(Codec.Type.class, x -> Codec.getCodecTypeById(x.readInt()))
                     .put(UUID.class, x -> new UUID(x.readLong(), x.readLong()))
                     .put(byte[].class, x -> {
@@ -450,16 +452,16 @@ public final class CorfuProtocolCommon {
         }
 
         if (clazz.isEnum()) {
-            // we only know how to deal with enums with a typemap
-            try {
-                Map<Byte, T> enumMap = (Map<Byte, T>) clazz.getDeclaredField("typeMap").get(null);
-                constructorMap.put(clazz, x -> enumMap.get(x.readByte()));
-                return (T) constructorMap.get(clazz).construct(buf);
-            } catch (NoSuchFieldException e) {
-                throw new RuntimeException("only enums with a typeMap are supported!");
-            } catch (IllegalAccessException e) {
-                throw new RuntimeException(e);
+            // Obtain the reverse lookup map via ITypedEnum, avoiding reflection.
+            T[] constants = clazz.getEnumConstants();
+            if (constants.length == 0 || !(constants[0] instanceof ITypedEnum)) {
+                throw new IllegalArgumentException("Enum " + clazz.getName()
+                        + " must implement ITypedEnum to be used with fromBuffer()");
             }
+            @SuppressWarnings("unchecked")
+            Map<Byte, T> enumMap = (Map<Byte, T>) ((ITypedEnum<?>) constants[0]).getTypeMap();
+            constructorMap.put(clazz, x -> enumMap.get(x.readByte()));
+            return (T) constructorMap.get(clazz).construct(buf);
         }
 
         throw new RuntimeException("Unknown class " + clazz + " for deserialization");

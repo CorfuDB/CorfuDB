@@ -223,5 +223,10 @@ public interface IMetadata {
                 Arrays.<LogUnitMetadataType>stream(LogUnitMetadataType.values())
                         .collect(Collectors.toMap(LogUnitMetadataType::asByte,
                                 Function.identity()));
+
+        @Override
+        public Map<Byte, LogUnitMetadataType> getTypeMap() {
+            return typeMap;
+        }
     }
 }
