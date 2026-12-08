@@ -41,10 +41,10 @@ import org.corfudb.util.LambdaUtils;
 import org.corfudb.util.Utils;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,8 +139,7 @@ public class SequencerServer extends AbstractServer {
      * RequestHandlerMethods for the Sequencer server
      */
     @Getter
-    private final RequestHandlerMethods handlerMethods =
-            RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+    private final RequestHandlerMethods handlerMethods;
 
     @Getter
     private SequencerServerCache cache;
@@ -216,6 +215,15 @@ public class SequencerServer extends AbstractServer {
         healthReportScheduler = sequencerFactoryHelper.getHealthReportScheduler("sequencer-health");
         HealthMonitor.reportIssue(Issue.createInitIssue(Component.SEQUENCER));
         healthReportScheduler.scheduleAtFixedRate(() -> LambdaUtils.runSansThrow(this::reportSequencerHealth), INIT_DELAY, DELAY_NUM, DELAY_UNITS);
+
+        Map<PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(PayloadCase.class);
+        handlers.put(PayloadCase.SEQUENCER_TRIM_REQUEST, this::trimCache);
+        handlers.put(PayloadCase.BOOTSTRAP_SEQUENCER_REQUEST, this::resetServer);
+        handlers.put(PayloadCase.SEQUENCER_METRICS_REQUEST, this::handleMetricsRequest);
+        handlers.put(PayloadCase.TOKEN_REQUEST, this::tokenRequest);
+        handlers.put(PayloadCase.STREAMS_ADDRESS_REQUEST, this::handleStreamsAddressRequest);
+        this.handlerMethods = RequestHandlerMethods.fromMap(handlers);
     }
 
     @Override

@@ -30,9 +30,10 @@ import org.corfudb.runtime.view.Layout;
 import org.corfudb.util.concurrent.SingletonResource;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
 import java.time.Duration;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
@@ -85,8 +86,7 @@ public class ManagementServer extends AbstractServer {
      * RequestHandlerMethods for the Management server
      */
     @Getter
-    private final RequestHandlerMethods handlerMethods =
-            RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+    private final RequestHandlerMethods handlerMethods;
 
     /**
      * System down handler to break out of live-locks if the runtime cannot reach the cluster for a
@@ -157,6 +157,16 @@ public class ManagementServer extends AbstractServer {
         managementAgent = serverInitializer.buildManagementAgent(corfuRuntime, serverContext, clusterContext);
         HealthMonitor.reportIssue(Issue.createInitIssue(Component.ORCHESTRATOR));
         orchestrator = serverInitializer.buildOrchestrator(corfuRuntime, serverContext);
+
+        Map<PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(PayloadCase.class);
+        handlers.put(PayloadCase.ORCHESTRATOR_REQUEST, this::handleOrchestratorMsg);
+        handlers.put(PayloadCase.BOOTSTRAP_MANAGEMENT_REQUEST, this::handleBootstrapManagement);
+        handlers.put(PayloadCase.REPORT_FAILURE_REQUEST, this::handleReportFailure);
+        handlers.put(PayloadCase.HEAL_FAILURE_REQUEST, this::handleHealFailure);
+        handlers.put(PayloadCase.QUERY_NODE_REQUEST, this::handleQueryNode);
+        handlers.put(PayloadCase.MANAGEMENT_LAYOUT_REQUEST, this::handleManagementLayoutMsg);
+        this.handlerMethods = RequestHandlerMethods.fromMap(handlers);
     }
 
     /**

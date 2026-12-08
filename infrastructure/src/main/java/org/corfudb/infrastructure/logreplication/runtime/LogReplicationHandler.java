@@ -15,7 +15,7 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.PayloadCase;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,6 +38,19 @@ public class LogReplicationHandler implements IClient, IHandler<LogReplicationCl
     @Setter
     public ClientResponseHandler responseHandler = createResponseHandlers(this, new ConcurrentHashMap<>());
 
+    private static final Map<PayloadCase, Handler> HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.LR_ENTRY_ACK, LogReplicationHandler::handleLogReplicationAck);
+        HANDLERS.put(PayloadCase.LR_METADATA_RESPONSE,
+                LogReplicationHandler::handleLogReplicationMetadata);
+        HANDLERS.put(PayloadCase.LR_LEADERSHIP_RESPONSE,
+                LogReplicationHandler::handleLogReplicationQueryLeadershipResponse);
+        HANDLERS.put(PayloadCase.LR_LEADERSHIP_LOSS,
+                LogReplicationHandler::handleLogReplicationLeadershipLoss);
+    }
+
     /**
      * Used for testing and allows for augmenting default member variables.
      *
@@ -45,10 +58,10 @@ public class LogReplicationHandler implements IClient, IHandler<LogReplicationCl
      * @param handlerMap A map implementation which will store handler mappings
      * @return           A new instance of ClientResponseHandler
      */
-    public ClientResponseHandler createResponseHandlers(IClient client, Map<PayloadCase, Handler> handlerMap) {
-        return new ClientResponseHandler(client, handlerMap)
-                .generateHandlers(MethodHandles.lookup(), client)
-                .generateErrorHandlers(MethodHandles.lookup(), client);
+    public ClientResponseHandler createResponseHandlers(
+            IClient client, Map<PayloadCase, Handler> handlerMap) {
+        handlerMap.putAll(HANDLERS);
+        return new ClientResponseHandler(client, handlerMap);
     }
 
     /**

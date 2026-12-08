@@ -18,7 +18,8 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,7 +73,12 @@ public class LogReplicationServer extends AbstractServer {
     private final RequestHandlerMethods handlerMethods = createHandlerMethods();
 
     protected RequestHandlerMethods createHandlerMethods() {
-        return RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+        Map<PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(PayloadCase.class);
+        handlers.put(PayloadCase.LR_ENTRY, this::handleLrEntryRequest);
+        handlers.put(PayloadCase.LR_METADATA_REQUEST, this::handleMetadataRequest);
+        handlers.put(PayloadCase.LR_LEADERSHIP_QUERY, this::handleLogReplicationQueryLeadership);
+        return RequestHandlerMethods.fromMap(handlers);
     }
 
     public LogReplicationServer(@Nonnull ServerContext context, @Nonnull  LogReplicationConfig logReplicationConfig,

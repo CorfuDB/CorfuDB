@@ -18,7 +18,8 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.PayloadCase;
 
 import java.io.ObjectInputStream;
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -39,13 +40,32 @@ public class BaseHandler implements IClient {
 
     /* Public functions which are exposed to clients. */
 
+    private static final Map<PayloadCase, ClientResponseHandler.Handler> HANDLERS;
+    private static final Map<ErrorCase, ClientResponseHandler.Handler> ERROR_HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.PING_RESPONSE, BaseHandler::handlePingResponse);
+        HANDLERS.put(PayloadCase.RESTART_RESPONSE, BaseHandler::handleRestartResponse);
+        HANDLERS.put(PayloadCase.RESET_RESPONSE, BaseHandler::handleResetResponse);
+        HANDLERS.put(PayloadCase.SEAL_RESPONSE, BaseHandler::handleSealResponse);
+
+        ERROR_HANDLERS = new EnumMap<>(ErrorCase.class);
+        ERROR_HANDLERS.put(ErrorCase.NOT_READY_ERROR, BaseHandler::handleNotReadyError);
+        ERROR_HANDLERS.put(ErrorCase.UNKNOWN_ERROR, BaseHandler::handleUnknownError);
+        ERROR_HANDLERS.put(ErrorCase.WRONG_EPOCH_ERROR, BaseHandler::handleWrongEpochError);
+        ERROR_HANDLERS.put(ErrorCase.WRONG_CLUSTER_ERROR, BaseHandler::handleWrongClusterError);
+        ERROR_HANDLERS.put(ErrorCase.BOOTSTRAPPED_ERROR, BaseHandler::handleBootStrappedError);
+        ERROR_HANDLERS.put(ErrorCase.NOT_BOOTSTRAPPED_ERROR,
+                BaseHandler::handleNotBootstrappedError);
+    }
+
     /**
      * The handler and handlers which implement this client.
      */
     @Getter
-    public ClientResponseHandler responseHandler = new ClientResponseHandler(this)
-            .generateHandlers(MethodHandles.lookup(), this)
-            .generateErrorHandlers(MethodHandles.lookup(), this);
+    public ClientResponseHandler responseHandler =
+            new ClientResponseHandler(this, HANDLERS, ERROR_HANDLERS);
 
     // Protobuf region
 

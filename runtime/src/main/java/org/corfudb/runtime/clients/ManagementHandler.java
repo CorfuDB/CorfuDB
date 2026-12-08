@@ -8,7 +8,9 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.PayloadCase;
 import org.corfudb.runtime.proto.service.Management.OrchestratorResponseMsg;
 
-import java.lang.invoke.MethodHandles;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getLayout;
@@ -28,9 +30,18 @@ public class ManagementHandler implements IClient, IHandler<ManagementClient> {
     @Getter
     IClientRouter router;
 
-    @Override
-    public ManagementClient getClient(long epoch, UUID clusterID) {
-        return new ManagementClient(router, epoch, clusterID);
+    private static final Map<PayloadCase, ClientResponseHandler.Handler> HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.ORCHESTRATOR_RESPONSE, ManagementHandler::handleOrchestratorMsg);
+        HANDLERS.put(PayloadCase.REPORT_FAILURE_RESPONSE, ManagementHandler::handleReportFailure);
+        HANDLERS.put(PayloadCase.HEAL_FAILURE_RESPONSE, ManagementHandler::handleHealFailure);
+        HANDLERS.put(PayloadCase.BOOTSTRAP_MANAGEMENT_RESPONSE,
+                ManagementHandler::handleBootstrapManagement);
+        HANDLERS.put(PayloadCase.MANAGEMENT_LAYOUT_RESPONSE,
+                ManagementHandler::handleManagementLayoutMsg);
+        HANDLERS.put(PayloadCase.QUERY_NODE_RESPONSE, ManagementHandler::handleQueryNode);
     }
 
     /**
@@ -38,9 +49,13 @@ public class ManagementHandler implements IClient, IHandler<ManagementClient> {
      * this client.
      */
     @Getter
-    public ClientResponseHandler responseHandler = new ClientResponseHandler(this)
-            .generateHandlers(MethodHandles.lookup(), this)
-            .generateErrorHandlers(MethodHandles.lookup(), this);
+    public ClientResponseHandler responseHandler =
+            new ClientResponseHandler(this, HANDLERS, Collections.emptyMap());
+
+    @Override
+    public ManagementClient getClient(long epoch, UUID clusterID) {
+        return new ManagementClient(router, epoch, clusterID);
+    }
 
     /**
      * Handle an ORCHESTRATOR response from the server.

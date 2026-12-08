@@ -24,8 +24,9 @@ import org.corfudb.runtime.view.Layout;
 import org.corfudb.util.NodeLocator;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 
@@ -85,8 +86,7 @@ public class LayoutServer extends AbstractServer {
      * RequestHandlerMethods for the Layout server
      */
     @Getter
-    private final RequestHandlerMethods handlerMethods =
-            RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+    private final RequestHandlerMethods handlerMethods;
 
     @NonNull
     private final ExecutorService executor;
@@ -116,6 +116,19 @@ public class LayoutServer extends AbstractServer {
             }
             HealthMonitor.resolveIssue(Issue.createInitIssue(Component.LAYOUT_SERVER));
         });
+
+        Map<RequestPayloadMsg.PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(RequestPayloadMsg.PayloadCase.class);
+        handlers.put(RequestPayloadMsg.PayloadCase.LAYOUT_REQUEST, this::handleLayoutRequest);
+        handlers.put(RequestPayloadMsg.PayloadCase.BOOTSTRAP_LAYOUT_REQUEST,
+                this::handleBootstrapLayoutRequest);
+        handlers.put(RequestPayloadMsg.PayloadCase.PREPARE_LAYOUT_REQUEST,
+                this::handlePrepareLayoutRequest);
+        handlers.put(RequestPayloadMsg.PayloadCase.PROPOSE_LAYOUT_REQUEST,
+                this::handleProposeLayoutRequest);
+        handlers.put(RequestPayloadMsg.PayloadCase.COMMIT_LAYOUT_REQUEST,
+                this::handleCommitLayoutRequest);
+        this.handlerMethods = RequestHandlerMethods.fromMap(handlers);
     }
 
     @Override

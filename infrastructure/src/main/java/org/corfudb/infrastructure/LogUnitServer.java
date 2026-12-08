@@ -37,8 +37,8 @@ import org.corfudb.runtime.view.stream.StreamAddressSpace;
 import org.corfudb.util.Utils;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -107,8 +107,7 @@ public class LogUnitServer extends AbstractServer {
      * RequestHandlerMethods for the LogUnit server.
      */
     @Getter
-    private final RequestHandlerMethods handlerMethods =
-            RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+    private final RequestHandlerMethods handlerMethods;
 
     /**
      * This cache services requests for data at various addresses. In a memory implementation,
@@ -162,6 +161,25 @@ public class LogUnitServer extends AbstractServer {
         dataCache = serverInitializer.buildLogUnitServerCache(config, streamLog);
         batchProcessor = serverInitializer.buildBatchProcessor(config, streamLog, serverContext, batchProcessorContext);
         logCleaner = serverInitializer.buildStreamLogCompaction(streamLog);
+
+        Map<PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(PayloadCase.class);
+        handlers.put(PayloadCase.TAIL_REQUEST, this::handleTailRequest);
+        handlers.put(PayloadCase.LOG_ADDRESS_SPACE_REQUEST, this::handleLogAddressSpaceRequest);
+        handlers.put(PayloadCase.TRIM_MARK_REQUEST, this::handleTrimMarkRequest);
+        handlers.put(PayloadCase.COMMITTED_TAIL_REQUEST, this::handleCommittedTailRequest);
+        handlers.put(PayloadCase.UPDATE_COMMITTED_TAIL_REQUEST,
+                this::handleUpdateCommittedTailRequest);
+        handlers.put(PayloadCase.WRITE_LOG_REQUEST, this::handleWrite);
+        handlers.put(PayloadCase.RANGE_WRITE_LOG_REQUEST, this::handleRangeWrite);
+        handlers.put(PayloadCase.TRIM_LOG_REQUEST, this::handleTrimLog);
+        handlers.put(PayloadCase.READ_LOG_REQUEST, this::handleRead);
+        handlers.put(PayloadCase.INSPECT_ADDRESSES_REQUEST, this::handleInspectAddressesRequest);
+        handlers.put(PayloadCase.KNOWN_ADDRESS_REQUEST, this::handleKnownAddressRequest);
+        handlers.put(PayloadCase.COMPACT_REQUEST, this::handleCompactLogRequest);
+        handlers.put(PayloadCase.FLUSH_CACHE_REQUEST, this::handleFlushCacheRequest);
+        handlers.put(PayloadCase.RESET_LOG_UNIT_REQUEST, this::handleResetLogUnit);
+        this.handlerMethods = RequestHandlerMethods.fromMap(handlers);
     }
 
     @Override
