@@ -12,8 +12,16 @@ import java.io.ObjectOutputStream;
 
 
 /**
- * Created by mwei on 10/1/15.
+ * Java-serialization-based {@link ISerializer} backed by {@link ObjectInputStream} and
+ * {@link ObjectOutputStream}.
+ *
+ * <p><b>Deprecated — GraalVM native-image incompatible.</b>
+ * {@code ObjectInputStream} performs arbitrary class loading at runtime, which is
+ * incompatible with GraalVM native-image's closed-world assumption.
+ *
+ * @deprecated Use Kryo or Protobuf serialization instead. Not supported in GraalVM native-image.
  */
+@Deprecated
 @Slf4j
 public class JavaSerializer implements ISerializer {
     private final byte type;

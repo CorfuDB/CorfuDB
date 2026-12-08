@@ -17,6 +17,13 @@ public class Serializers {
 
     public static final int SYSTEM_SERIALIZERS_COUNT = 10;
     public static final ISerializer CORFU = new CorfuSerializer((byte) 0);
+
+    /**
+     * @deprecated {@link JavaSerializer} uses {@code ObjectInputStream} which is incompatible with
+     *             GraalVM native-image. Migrate to Kryo or Protobuf serialization.
+     */
+    @Deprecated
+    @SuppressWarnings("DeprecatedIsStillUsed")
     public static final ISerializer JAVA = new JavaSerializer((byte) 1);
     public static final ISerializer JSON = new JsonSerializer((byte) 2);
     public static final ISerializer PRIMITIVE = new PrimitiveSerializer((byte) 3);
