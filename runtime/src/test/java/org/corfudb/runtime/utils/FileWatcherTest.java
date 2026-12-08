@@ -5,7 +5,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.corfudb.util.FileWatcher;
 import org.junit.After;
-import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -51,6 +50,7 @@ public class FileWatcherTest {
 
     @Before
     public void setup() throws IOException {
+        fileWatcher = null;
         PATH = com.google.common.io.Files.createTempDir().getAbsolutePath();
         filePath = Paths.get(PATH , "keystore.jks");
         Files.createFile(filePath);
@@ -59,7 +59,10 @@ public class FileWatcherTest {
     @After
     public void cleanup() throws IOException {
         FileUtils.deleteDirectory(new File(PATH));
-        fileWatcher.close();
+        if (fileWatcher != null) {
+            fileWatcher.close();
+            fileWatcher = null;
+        }
         if (executorService != null) {
             executorService.shutdownNow();
         }
@@ -85,15 +88,11 @@ public class FileWatcherTest {
      */
     @Test
     public void testFileWatcherLastModified() throws IOException, InterruptedException {
-        // NIO WatchService does not work properly on macOS
-        // To run this IT on macOS, one can configure in IntelliJ Idea to run remotely on docker containers
-        Assume.assumeTrue(System.getProperty("os.name").contains("Linux"));
-
         AtomicInteger onChangeCounter = new AtomicInteger(0);
         fileWatcher = new FileWatcher(filePath.toFile().getAbsolutePath(), onChangeCounter::incrementAndGet);
 
-        // FileWatcher 'executorService.submit(this::start);' is async
-        TimeUnit.SECONDS.sleep(1);
+        // FileWatcher 'executorService.submit(this::start);' is async; 3s accommodates slower WatchService polling on macOS.
+        TimeUnit.SECONDS.sleep(3);
 
         byte[] randomBytes = new byte[100];
         Random random = new Random();
