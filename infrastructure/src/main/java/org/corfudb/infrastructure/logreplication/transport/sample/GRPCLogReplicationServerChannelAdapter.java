@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.runtime.LogReplicationServerRouter;
 import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.server.IServerChannelAdapterFactory;
 import org.corfudb.runtime.proto.service.CorfuMessage;
 
 import java.util.concurrent.CompletableFuture;
@@ -72,6 +73,23 @@ public class GRPCLogReplicationServerChannelAdapter extends IServerChannelAdapte
         }
         if (serverCompletable != null) {
             serverCompletable.complete(true);
+        }
+    }
+
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements IServerChannelAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return GRPCLogReplicationServerChannelAdapter.class.getName();
+        }
+
+        @Override
+        public IServerChannelAdapter create(ServerContext serverContext,
+                                            LogReplicationServerRouter router) {
+            return new GRPCLogReplicationServerChannelAdapter(serverContext, router);
         }
     }
 

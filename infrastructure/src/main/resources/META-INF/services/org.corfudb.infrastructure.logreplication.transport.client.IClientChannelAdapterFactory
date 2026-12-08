@@ -1,0 +1,2 @@
+org.corfudb.infrastructure.logreplication.transport.sample.GRPCLogReplicationClientChannelAdapter$Factory
+org.corfudb.infrastructure.logreplication.transport.sample.NettyLogReplicationClientChannelAdapter$Factory

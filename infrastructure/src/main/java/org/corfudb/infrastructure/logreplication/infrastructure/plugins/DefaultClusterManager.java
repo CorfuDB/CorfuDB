@@ -452,4 +452,20 @@ public class DefaultClusterManager extends CorfuReplicationClusterManagerBaseAda
         }
     }
 
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements IClusterManagerAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return DefaultClusterManager.class.getName();
+        }
+
+        @Override
+        public CorfuReplicationClusterManagerAdapter create() {
+            return new DefaultClusterManager();
+        }
+    }
+
 }

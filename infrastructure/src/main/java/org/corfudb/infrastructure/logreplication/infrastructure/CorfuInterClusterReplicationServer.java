@@ -11,19 +11,19 @@ import org.corfudb.common.metrics.micrometer.MeterRegistryProvider;
 import org.corfudb.common.util.URLUtils.NetworkInterfaceVersion;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.infrastructure.plugins.CorfuReplicationClusterManagerAdapter;
+import org.corfudb.infrastructure.logreplication.infrastructure.plugins.IClusterManagerAdapterFactory;
 import org.corfudb.infrastructure.logreplication.infrastructure.plugins.LogReplicationPluginConfig;
 import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuError;
 import org.corfudb.util.GitRepositoryState;
 import org.docopt.Docopt;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.StreamSupport;
 
 import static org.corfudb.util.NetworkUtils.getAddressFromInterfaceName;
 
@@ -459,17 +459,17 @@ public class CorfuInterClusterReplicationServer implements Runnable {
      *
      * @return cluster manager adapter instance
      */
-    private CorfuReplicationClusterManagerAdapter buildClusterManagerAdapter(String pluginConfigFilePath) {
-
+    private CorfuReplicationClusterManagerAdapter buildClusterManagerAdapter(
+            String pluginConfigFilePath) {
         LogReplicationPluginConfig config = new LogReplicationPluginConfig(pluginConfigFilePath);
-        File jar = new File(config.getTopologyManagerAdapterJARPath());
+        String adapterClassName = config.getTopologyManagerAdapterName();
 
-        try (URLClassLoader child = new URLClassLoader(new URL[]{jar.toURI().toURL()}, this.getClass().getClassLoader())) {
-            Class adapter = Class.forName(config.getTopologyManagerAdapterName(), true, child);
-            return (CorfuReplicationClusterManagerAdapter) adapter.getDeclaredConstructor().newInstance();
-        } catch (Exception e) {
-            log.error("Fatal error: Failed to create serverAdapter", e);
-            throw new UnrecoverableCorfuError(e);
-        }
+        return StreamSupport.stream(
+                ServiceLoader.load(IClusterManagerAdapterFactory.class).spliterator(), false)
+                .filter(f -> f.getAdapterClassName().equals(adapterClassName))
+                .findFirst()
+                .map(IClusterManagerAdapterFactory::create)
+                .orElseThrow(() -> new UnrecoverableCorfuError(
+                        "No IClusterManagerAdapterFactory registered for: " + adapterClassName));
     }
 }

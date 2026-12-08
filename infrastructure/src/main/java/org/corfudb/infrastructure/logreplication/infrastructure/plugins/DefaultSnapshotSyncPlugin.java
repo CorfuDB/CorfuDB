@@ -56,6 +56,22 @@ public class DefaultSnapshotSyncPlugin implements ISnapshotSyncPlugin {
         }
     }
 
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this plugin without {@code URLClassLoader}.
+     */
+    public static class Factory implements ISnapshotSyncPluginFactory {
+        @Override
+        public String getPluginClassName() {
+            return DefaultSnapshotSyncPlugin.class.getName();
+        }
+
+        @Override
+        public ISnapshotSyncPlugin create(CorfuRuntime runtime) {
+            return new DefaultSnapshotSyncPlugin(runtime);
+        }
+    }
+
     private void updateDummyTable(CorfuRuntime runtime, String updateValue) {
         try {
             CorfuStore store = new CorfuStore(runtime);

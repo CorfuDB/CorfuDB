@@ -22,6 +22,7 @@ import org.corfudb.runtime.collections.Table;
 import org.corfudb.runtime.collections.TableOptions;
 import org.corfudb.runtime.collections.TxnContext;
 import org.corfudb.runtime.exceptions.TransactionAbortedException;
+import org.corfudb.infrastructure.logreplication.infrastructure.plugins.ILogReplicationVersionAdapterFactory;
 import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuError;
 import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuInterruptedError;
 import org.corfudb.runtime.view.Address;
@@ -35,10 +36,7 @@ import org.corfudb.utils.CommonTypes.Uuid;
 import org.corfudb.utils.LogReplicationStreams.Version;
 import org.corfudb.utils.LogReplicationStreams.VersionString;
 
-import java.io.File;
 import java.lang.reflect.InvocationTargetException;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,9 +45,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
 
 import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.MERGE_ONLY_STREAMS;
 import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.REGISTRY_TABLE_ID;
@@ -129,15 +129,17 @@ public class LogReplicationConfigManager {
     private void initLogReplicationVersionPlugin(CorfuRuntime runtime) {
         log.info("Plugin :: {}", pluginConfigFilePath);
         LogReplicationPluginConfig config = new LogReplicationPluginConfig(pluginConfigFilePath);
-        File jar = new File(config.getStreamFetcherPluginJARPath());
-        try (URLClassLoader child = new URLClassLoader(new URL[]{jar.toURI().toURL()}, this.getClass().getClassLoader())) {
-            Class plugin = Class.forName(config.getStreamFetcherClassCanonicalName(), true, child);
-            logReplicationVersionAdapter = (ILogReplicationVersionAdapter)
-                    plugin.getDeclaredConstructor(CorfuRuntime.class).newInstance(runtime);
-        } catch (Exception e) {
-            log.error("Fatal error: Failed to get Log Replicatior Version Plugin", e);
-            throw new UnrecoverableCorfuError(e);
-        }
+        String adapterClassName = config.getStreamFetcherClassCanonicalName();
+
+        logReplicationVersionAdapter = StreamSupport.stream(
+                ServiceLoader.load(ILogReplicationVersionAdapterFactory.class).spliterator(),
+                false)
+                .filter(f -> f.getAdapterClassName().equals(adapterClassName))
+                .findFirst()
+                .map(f -> f.create(runtime))
+                .orElseThrow(() -> new UnrecoverableCorfuError(
+                        "No ILogReplicationVersionAdapterFactory registered for: "
+                                + adapterClassName));
     }
 
     /**

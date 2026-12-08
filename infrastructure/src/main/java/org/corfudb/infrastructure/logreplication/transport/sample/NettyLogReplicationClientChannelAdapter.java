@@ -6,6 +6,7 @@ import org.corfudb.infrastructure.logreplication.infrastructure.ClusterDescripto
 import org.corfudb.infrastructure.logreplication.infrastructure.NodeDescriptor;
 import org.corfudb.infrastructure.logreplication.runtime.LogReplicationClientRouter;
 import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapterFactory;
 import org.corfudb.runtime.exceptions.NetworkException;
 import org.corfudb.runtime.proto.service.CorfuMessage.RequestMsg;
 
@@ -93,5 +94,24 @@ public class NettyLogReplicationClientChannelAdapter extends IClientChannelAdapt
     @Override
     public void resetRemoteLeader() {
         // No-op
+    }
+
+    /**
+     * SPI factory registered via META-INF/services so {@link java.util.ServiceLoader} can
+     * discover this adapter without {@code URLClassLoader}.
+     */
+    public static class Factory implements IClientChannelAdapterFactory {
+        @Override
+        public String getAdapterClassName() {
+            return NettyLogReplicationClientChannelAdapter.class.getName();
+        }
+
+        @Override
+        public IClientChannelAdapter create(String localClusterId,
+                                            ClusterDescriptor remoteClusterDescriptor,
+                                            LogReplicationClientRouter router) {
+            return new NettyLogReplicationClientChannelAdapter(
+                    localClusterId, remoteClusterDescriptor, router);
+        }
     }
 }

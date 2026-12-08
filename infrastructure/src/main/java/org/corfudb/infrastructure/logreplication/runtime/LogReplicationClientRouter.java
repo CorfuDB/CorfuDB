@@ -10,6 +10,7 @@ import org.corfudb.infrastructure.logreplication.runtime.fsm.LogReplicationRunti
 import org.corfudb.infrastructure.logreplication.runtime.fsm.LogReplicationRuntimeEvent.LogReplicationRuntimeEventType;
 import org.corfudb.infrastructure.logreplication.transport.client.ChannelAdapterException;
 import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapter;
+import org.corfudb.infrastructure.logreplication.transport.client.IClientChannelAdapterFactory;
 import org.corfudb.protocols.service.CorfuProtocolMessage.ClusterIdCheck;
 import org.corfudb.protocols.service.CorfuProtocolMessage.EpochCheck;
 import org.corfudb.runtime.clients.IClient;
@@ -25,14 +26,12 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.Payload
 import org.corfudb.util.CFUtils;
 
 import javax.annotation.Nonnull;
-import java.io.File;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +39,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.StreamSupport;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getUuidMsg;
 import static org.corfudb.protocols.service.CorfuProtocolMessage.getDefaultProtocolVersionMsg;
@@ -431,22 +431,21 @@ public class LogReplicationClientRouter implements IClientRouter {
      * Connect to remote cluster through the specified channel adapter
      */
     public void connect() {
-        LogReplicationPluginConfig config = new LogReplicationPluginConfig(parameters.getPluginFilePath());
-        File jar = new File(config.getTransportAdapterJARPath());
+        LogReplicationPluginConfig config =
+                new LogReplicationPluginConfig(parameters.getPluginFilePath());
+        String adapterClassName = config.getTransportClientClassCanonicalName();
 
-        try (URLClassLoader child = new URLClassLoader(new URL[]{jar.toURI().toURL()}, this.getClass().getClassLoader())) {
-            // Instantiate Channel Adapter (external implementation of the channel / transport)
-            Class adapterType = Class.forName(config.getTransportClientClassCanonicalName(), true, child);
-            channelAdapter = (IClientChannelAdapter) adapterType.getDeclaredConstructor(String.class, ClusterDescriptor.class, LogReplicationClientRouter.class)
-                    .newInstance(parameters.getLocalClusterId(), remoteClusterDescriptor, this);
-            channelAdapter.setChannelContext(parameters.getChannelContext());
-            log.info("Connect asynchronously to remote cluster... ");
-            // When connection is established to the remote leader node, the remoteLeaderConnectionFuture will be completed.
-            channelAdapter.connectAsync();
-        } catch (Exception e) {
-            log.error("Fatal error: Failed to initialize transport adapter {}", config.getTransportClientClassCanonicalName(), e);
-            throw new UnrecoverableCorfuError(e);
-        }
+        channelAdapter = StreamSupport.stream(
+                ServiceLoader.load(IClientChannelAdapterFactory.class).spliterator(), false)
+                .filter(f -> f.getAdapterClassName().equals(adapterClassName))
+                .findFirst()
+                .map(f -> f.create(parameters.getLocalClusterId(), remoteClusterDescriptor, this))
+                .orElseThrow(() -> new UnrecoverableCorfuError(
+                        "No IClientChannelAdapterFactory registered for: " + adapterClassName));
+
+        channelAdapter.setChannelContext(parameters.getChannelContext());
+        log.info("Connect asynchronously to remote cluster... ");
+        channelAdapter.connectAsync();
     }
 
     /**
