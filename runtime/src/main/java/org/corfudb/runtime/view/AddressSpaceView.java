@@ -37,7 +37,6 @@ import org.corfudb.runtime.exceptions.unrecoverable.UnrecoverableCorfuError;
 import org.corfudb.util.CFUtils;
 import org.corfudb.util.Sleep;
 import org.corfudb.util.Utils;
-import org.ehcache.sizeof.SizeOf;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -65,7 +64,11 @@ import java.util.stream.Collectors;
 @Slf4j
 public class AddressSpaceView extends AbstractView implements AutoCloseable {
 
-    private final SizeOf sizeOf;
+    /**
+     * Empirical approximation (bytes) of a cached {@link Long} address key in {@link #readCache}.
+     */
+    private static final int LONG_KEY_SIZE = 24;
+
     /**
      * A cache for read results.
      */
@@ -86,7 +89,6 @@ public class AddressSpaceView extends AbstractView implements AutoCloseable {
      */
     public AddressSpaceView(@Nonnull final CorfuRuntime runtime) {
         super(runtime);
-        sizeOf = SizeOf.newInstance();
         CacheBuilder<Object, Object> cacheBuilder = CacheBuilder.newBuilder();
 
         final boolean cacheDisabled = runtime.getParameters().isCacheDisabled();
@@ -144,8 +146,9 @@ public class AddressSpaceView extends AbstractView implements AutoCloseable {
             return 0.0;
         }
         long currentCacheSize = readCache.size();
-        long currentDataSizeInCache = readCache.asMap().entrySet().stream()
-                .mapToLong(e -> sizeOf.deepSizeOf(e.getKey()) + sizeOf.deepSizeOf(e.getValue())).sum();
+        long currentDataSizeInCache = readCache.asMap().values().stream()
+                .mapToLong(entry -> (long) entry.getTotalSize() + LONG_KEY_SIZE)
+                .sum();
 
         return (double) currentDataSizeInCache / currentCacheSize;
     }

@@ -20,7 +20,6 @@
         <commons.lang3.version>3.20.0</commons.lang3.version>
         <commons.compress.version>1.28.0</commons.compress.version>
         <annotations.api.version>6.0.53</annotations.api.version>
-        <ehcahce.sizeOf.version>0.4.0</ehcahce.sizeOf.version>
 
         <grpc.version>1.80.0</grpc.version>
     </properties>
@@ -156,11 +155,6 @@
             <groupId>io.grpc</groupId>
             <artifactId>grpc-stub</artifactId>
             <version>${grpc.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.ehcache</groupId>
-            <artifactId>sizeof</artifactId>
-            <version>${ehcahce.sizeOf.version}</version>
         </dependency>
         <dependency> <!-- necessary for Java 9+ -->
             <groupId>org.apache.tomcat</groupId>

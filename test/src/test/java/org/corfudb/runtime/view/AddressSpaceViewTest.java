@@ -4,7 +4,10 @@ import com.google.common.cache.Cache;
 import com.google.common.collect.ContiguousSet;
 import com.google.common.collect.DiscreteDomain;
 import com.google.common.collect.Range;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.corfudb.common.compression.Codec;
+import org.corfudb.common.metrics.micrometer.MeterRegistryProvider;
 import org.corfudb.infrastructure.LogUnitServerAssertions;
 import org.corfudb.infrastructure.TestLayoutBuilder;
 import org.corfudb.protocols.logprotocol.CheckpointEntry;
@@ -14,12 +17,15 @@ import org.corfudb.protocols.wireprotocol.TokenResponse;
 import org.corfudb.runtime.CorfuRuntime;
 import org.corfudb.runtime.view.stream.IStreamView;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -320,5 +326,42 @@ public class AddressSpaceViewTest extends AbstractViewTest {
 
         readResult.forEach((addr, data) ->
                 assertThat(data.getPayload(rt)).isEqualTo((testString + addr).getBytes()));
+    }
+
+    @Test
+    public void avgEntrySizeGaugeEmitsPositiveValueWhenCachePopulated() {
+        setupNodes();
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+        try (MockedStatic<MeterRegistryProvider> mockedProvider =
+                     Mockito.mockStatic(MeterRegistryProvider.class)) {
+            mockedProvider.when(MeterRegistryProvider::getMetricType)
+                    .thenReturn(Optional.of(MeterRegistryProvider.MetricType.CLIENT));
+            mockedProvider.when(MeterRegistryProvider::getInstance)
+                    .thenReturn(Optional.of(meterRegistry));
+
+            CorfuRuntime.CorfuRuntimeParameters params = CorfuRuntime.CorfuRuntimeParameters
+                    .builder()
+                    .cacheEntryMetricsDisabled(false)
+                    .maxCacheEntries(100)
+                    .build();
+            CorfuRuntime rt = CorfuRuntime.fromParameters(params)
+                    .parseConfigurationString(getDefaultConfigurationString())
+                    .connect();
+            AddressSpaceView addressSpaceView = rt.getAddressSpaceView();
+
+            Gauge avgSizeGauge = meterRegistry.find("address_space.read_cache.avg_entry_size")
+                    .gauge();
+            assertThat(avgSizeGauge).isNotNull();
+            assertThat(avgSizeGauge.value()).isZero();
+
+            TokenResponse token = rt.getSequencerView().next();
+            addressSpaceView.write(token, "payload-for-gauge".getBytes());
+            ILogData cached = addressSpaceView.read(token.getToken().getSequence());
+            assertThat(cached).isNotNull();
+
+            assertThat(avgSizeGauge.value()).isPositive();
+            rt.shutdown();
+        }
     }
 }
