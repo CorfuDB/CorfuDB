@@ -12,7 +12,8 @@ import org.corfudb.runtime.proto.service.CorfuMessage.RequestPayloadMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 
 import javax.annotation.Nonnull;
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 import static org.corfudb.common.util.URLUtils.getRemoteEndpointFromCtx;
@@ -38,12 +39,18 @@ public class BaseServer extends AbstractServer {
      * RequestHandlerMethods for the Base server
      */
     @Getter
-    private final RequestHandlerMethods handlerMethods =
-            RequestHandlerMethods.generateHandler(MethodHandles.lookup(), this);
+    private final RequestHandlerMethods handlerMethods;
 
     public BaseServer(@Nonnull ServerContext context) {
         serverContext = context;
         executor = serverContext.getExecutorService(serverContext.getBaseServerThreadCount(), "baseServer-");
+        Map<RequestPayloadMsg.PayloadCase, RequestHandlerMethods.HandlerMethod> handlers =
+                new EnumMap<>(RequestPayloadMsg.PayloadCase.class);
+        handlers.put(RequestPayloadMsg.PayloadCase.PING_REQUEST, this::handlePing);
+        handlers.put(RequestPayloadMsg.PayloadCase.SEAL_REQUEST, this::handleSeal);
+        handlers.put(RequestPayloadMsg.PayloadCase.RESET_REQUEST, this::handleReset);
+        handlers.put(RequestPayloadMsg.PayloadCase.RESTART_REQUEST, this::handleRestart);
+        this.handlerMethods = RequestHandlerMethods.fromMap(handlers);
     }
 
     @Override

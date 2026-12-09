@@ -97,12 +97,31 @@ public class RequestHandlerMethods {
     }
 
     /**
-     * Generate handlers for a particular server.
+     * Construct a {@link RequestHandlerMethods} from a pre-built handler map.
+     * Prefer this factory over {@link #generateHandler} when targeting GraalVM native-image,
+     * because it avoids {@code getDeclaredMethods()} reflection scanning.
      *
-     * @param caller    The context that is being used. Call MethodHandles.lookup() to obtain.
-     * @param server    The object that implements the server.
-     * @return          New request handlers for caller class.
+     * @param handlers Map of {@link PayloadCase} to {@link HandlerMethod}, populated statically
+     *                 by the server class.
+     * @return A fully configured {@link RequestHandlerMethods}.
      */
+    public static RequestHandlerMethods fromMap(
+            @NonNull Map<PayloadCase, HandlerMethod> handlers) {
+        RequestHandlerMethods h = new RequestHandlerMethods();
+        h.handlerMap.putAll(handlers);
+        return h;
+    }
+
+    /**
+     * Scans the given server's class for {@link RequestHandler}-annotated methods and registers
+     * them using {@code getDeclaredMethods()} reflection.
+     *
+     * @param caller The context that is being used. Call MethodHandles.lookup() to obtain.
+     * @param server The object that implements the server.
+     * @return New request handlers for caller class.
+     * @deprecated Prefer explicit static registration via {@link #fromMap(Map)}.
+     */
+    @Deprecated
     public static RequestHandlerMethods generateHandler(@Nonnull final MethodHandles.Lookup caller,
                                                         @NonNull final AbstractServer server) {
         RequestHandlerMethods handler = new RequestHandlerMethods();

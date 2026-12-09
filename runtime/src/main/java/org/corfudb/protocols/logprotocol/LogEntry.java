@@ -13,6 +13,7 @@ import org.corfudb.util.serializer.ICorfuSerializable;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 
@@ -71,18 +72,14 @@ public class LogEntry implements ICorfuSerializable {
     }
 
     public static ICorfuSerializable deserialize(ByteBuf b, CorfuRuntime rt, boolean opaque) {
-        try {
-            byte type = b.readByte();
-            LogEntryType let = typeMap.get(type);
-            LogEntry l = let.entryType.newInstance();
-            l.type = let;
-            l.runtime = rt;
-            l.opaque = opaque;
-            l.deserializeBuffer(b, rt);
-            return l;
-        } catch (InstantiationException | IllegalAccessException ie) {
-            throw new RuntimeException("Error deserializing entry", ie);
-        }
+        byte type = b.readByte();
+        LogEntryType let = typeMap.get(type);
+        LogEntry l = let.factory.get();
+        l.type = let;
+        l.runtime = rt;
+        l.opaque = opaque;
+        l.deserializeBuffer(b, rt);
+        return l;
     }
 
     /**
@@ -108,14 +105,14 @@ public class LogEntry implements ICorfuSerializable {
     @RequiredArgsConstructor
     public enum LogEntryType {
         // Base Messages
-        NOP(0, LogEntry.class),
-        SMR(1, SMREntry.class),
-        MULTIOBJSMR(7, MultiObjectSMREntry.class),
-        MULTISMR(8, MultiSMREntry.class),
-        CHECKPOINT(10, CheckpointEntry.class);
+        NOP(0, LogEntry::new),
+        SMR(1, SMREntry::new),
+        MULTIOBJSMR(7, MultiObjectSMREntry::new),
+        MULTISMR(8, MultiSMREntry::new),
+        CHECKPOINT(10, CheckpointEntry::new);
 
         public final int type;
-        public final Class<? extends LogEntry> entryType;
+        public final Supplier<LogEntry> factory;
 
         public byte asByte() {
             return (byte) type;

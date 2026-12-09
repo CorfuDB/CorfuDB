@@ -16,7 +16,9 @@ import org.corfudb.runtime.proto.service.Layout.PrepareLayoutResponseMsg;
 import org.corfudb.runtime.proto.service.Layout.ProposeLayoutResponseMsg;
 import org.corfudb.runtime.view.Layout;
 
-import java.lang.invoke.MethodHandles;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -32,18 +34,32 @@ public class LayoutHandler implements IClient, IHandler<LayoutClient> {
     @Getter
     IClientRouter router;
 
-    @Override
-    public LayoutClient getClient(long epoch, UUID clusterID) {
-        return new LayoutClient(router, epoch, clusterID);
+    private static final Map<PayloadCase, ClientResponseHandler.Handler> HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.LAYOUT_RESPONSE, LayoutHandler::handleLayoutResponse);
+        HANDLERS.put(PayloadCase.PREPARE_LAYOUT_RESPONSE,
+                LayoutHandler::handlePrepareLayoutResponse);
+        HANDLERS.put(PayloadCase.PROPOSE_LAYOUT_RESPONSE,
+                LayoutHandler::handleProposeLayoutResponse);
+        HANDLERS.put(PayloadCase.COMMIT_LAYOUT_RESPONSE,
+                LayoutHandler::handleCommitLayoutResponse);
+        HANDLERS.put(PayloadCase.BOOTSTRAP_LAYOUT_RESPONSE,
+                LayoutHandler::handleBootstrapLayoutResponse);
     }
 
     /**
      * The handler and handlers which implement this client.
      */
     @Getter
-    public ClientResponseHandler responseHandler = new ClientResponseHandler(this)
-            .generateHandlers(MethodHandles.lookup(), this)
-            .generateErrorHandlers(MethodHandles.lookup(), this);
+    public ClientResponseHandler responseHandler =
+            new ClientResponseHandler(this, HANDLERS, Collections.emptyMap());
+
+    @Override
+    public LayoutClient getClient(long epoch, UUID clusterID) {
+        return new LayoutClient(router, epoch, clusterID);
+    }
 
     /**
      * Handle a layout response from the server.

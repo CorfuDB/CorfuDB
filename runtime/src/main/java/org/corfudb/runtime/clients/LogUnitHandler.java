@@ -16,7 +16,8 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponseMsg;
 import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.PayloadCase;
 import org.corfudb.runtime.proto.service.LogUnit.LogAddressSpaceResponseMsg;
 
-import java.lang.invoke.MethodHandles;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getStreamsAddressResponse;
@@ -38,18 +39,51 @@ public class LogUnitHandler implements IClient, IHandler<LogUnitClient> {
     @Getter
     IClientRouter router;
 
-    @Override
-    public LogUnitClient getClient(long epoch, UUID clusterID) {
-        return new LogUnitClient(router, epoch, clusterID);
+    private static final Map<PayloadCase, ClientResponseHandler.Handler> HANDLERS;
+    private static final Map<ErrorCase, ClientResponseHandler.Handler> ERROR_HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.WRITE_LOG_RESPONSE, LogUnitHandler::handleWriteLogResponse);
+        HANDLERS.put(PayloadCase.RANGE_WRITE_LOG_RESPONSE,
+                LogUnitHandler::handleRangeWriteLogResponse);
+        HANDLERS.put(PayloadCase.READ_LOG_RESPONSE, LogUnitHandler::handleReadLogResponse);
+        HANDLERS.put(PayloadCase.INSPECT_ADDRESSES_RESPONSE,
+                LogUnitHandler::handleInspectResponse);
+        HANDLERS.put(PayloadCase.TRIM_LOG_RESPONSE, LogUnitHandler::handleTrimLogResponse);
+        HANDLERS.put(PayloadCase.TRIM_MARK_RESPONSE, LogUnitHandler::handleTrimMarkResponse);
+        HANDLERS.put(PayloadCase.TAIL_RESPONSE, LogUnitHandler::handleTailResponse);
+        HANDLERS.put(PayloadCase.COMPACT_RESPONSE, LogUnitHandler::handleCompactResponse);
+        HANDLERS.put(PayloadCase.FLUSH_CACHE_RESPONSE, LogUnitHandler::handleFlushCacheResponse);
+        HANDLERS.put(PayloadCase.LOG_ADDRESS_SPACE_RESPONSE,
+                LogUnitHandler::handleLogAddressSpaceResponse);
+        HANDLERS.put(PayloadCase.KNOWN_ADDRESS_RESPONSE,
+                LogUnitHandler::handleKnownAddressResponse);
+        HANDLERS.put(PayloadCase.COMMITTED_TAIL_RESPONSE,
+                LogUnitHandler::handleCommittedTailResponse);
+        HANDLERS.put(PayloadCase.UPDATE_COMMITTED_TAIL_RESPONSE,
+                LogUnitHandler::handleUpdateCommittedTailResponse);
+        HANDLERS.put(PayloadCase.RESET_LOG_UNIT_RESPONSE,
+                LogUnitHandler::handleResetLogUnitResponse);
+
+        ERROR_HANDLERS = new EnumMap<>(ErrorCase.class);
+        ERROR_HANDLERS.put(ErrorCase.TRIMMED_ERROR, LogUnitHandler::handleTrimmedError);
+        ERROR_HANDLERS.put(ErrorCase.OVERWRITE_ERROR, LogUnitHandler::handleOverwriteError);
+        ERROR_HANDLERS.put(ErrorCase.DATA_CORRUPTION_ERROR,
+                LogUnitHandler::handleDataCorruptionError);
     }
 
     /**
      * The handler and handlers which implement this client.
      */
     @Getter
-    public ClientResponseHandler responseHandler = new ClientResponseHandler(this)
-            .generateHandlers(MethodHandles.lookup(), this)
-            .generateErrorHandlers(MethodHandles.lookup(), this);
+    public ClientResponseHandler responseHandler =
+            new ClientResponseHandler(this, HANDLERS, ERROR_HANDLERS);
+
+    @Override
+    public LogUnitClient getClient(long epoch, UUID clusterID) {
+        return new LogUnitClient(router, epoch, clusterID);
+    }
 
     /**
      * Handle a write log response from the server.

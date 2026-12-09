@@ -11,7 +11,9 @@ import org.corfudb.runtime.proto.service.CorfuMessage.ResponsePayloadMsg.Payload
 import org.corfudb.runtime.proto.service.Sequencer.SequencerMetricsResponseMsg;
 import org.corfudb.runtime.proto.service.Sequencer.TokenResponseMsg;
 
-import java.lang.invoke.MethodHandles;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getSequencerMetrics;
@@ -30,18 +32,32 @@ public class SequencerHandler implements IClient, IHandler<SequencerClient> {
     @Getter
     IClientRouter router;
 
-    @Override
-    public SequencerClient getClient(long epoch, UUID clusterID) {
-        return new SequencerClient(router, epoch, clusterID);
+    private static final Map<PayloadCase, ClientResponseHandler.Handler> HANDLERS;
+
+    static {
+        HANDLERS = new EnumMap<>(PayloadCase.class);
+        HANDLERS.put(PayloadCase.TOKEN_RESPONSE, SequencerHandler::handleTokenResponse);
+        HANDLERS.put(PayloadCase.BOOTSTRAP_SEQUENCER_RESPONSE,
+                SequencerHandler::handleBootstrapSequencerResponse);
+        HANDLERS.put(PayloadCase.SEQUENCER_TRIM_RESPONSE,
+                SequencerHandler::handleSequencerTrimResponse);
+        HANDLERS.put(PayloadCase.SEQUENCER_METRICS_RESPONSE,
+                SequencerHandler::handleSequencerMetricsResponse);
+        HANDLERS.put(PayloadCase.STREAMS_ADDRESS_RESPONSE,
+                SequencerHandler::handleStreamsAddressResponse);
     }
 
     /**
      * The handler and handlers which implement this client.
      */
     @Getter
-    public ClientResponseHandler responseHandler = new ClientResponseHandler(this)
-            .generateHandlers(MethodHandles.lookup(), this)
-            .generateErrorHandlers(MethodHandles.lookup(), this);
+    public ClientResponseHandler responseHandler =
+            new ClientResponseHandler(this, HANDLERS, Collections.emptyMap());
+
+    @Override
+    public SequencerClient getClient(long epoch, UUID clusterID) {
+        return new SequencerClient(router, epoch, clusterID);
+    }
 
     /**
      * Handle a token response from the server.

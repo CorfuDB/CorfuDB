@@ -26,7 +26,10 @@ public class ClientResponseHandler {
 
     @FunctionalInterface
     public interface Handler {
-        Object handle(ResponseMsg msg, ChannelHandlerContext ctx, IClientRouter r) throws Exception;
+        // Throws Throwable rather than Exception because BaseHandler.handleUnknownError re-throws
+        // a deserialized Throwable that may not be a subtype of Exception.
+        Object handle(ResponseMsg msg, ChannelHandlerContext ctx, IClientRouter r)
+                throws Throwable;
     }
 
     /**
@@ -64,6 +67,22 @@ public class ClientResponseHandler {
         this.client = client;
         this.handlerMap = handlerMap;
         this.errorHandlerMap = new ConcurrentHashMap<>();
+    }
+
+    /**
+     * Construct a new instance of ClientResponseHandler with pre-built handler maps.
+     * Prefer this constructor over {@link #generateHandlers}/{@link #generateErrorHandlers}
+     * when targeting GraalVM native-image because it avoids {@code getDeclaredMethods()} reflection.
+     *
+     * @param client          The client that this handler serves.
+     * @param handlerMap      Pre-built map of payload cases to handlers.
+     * @param errorHandlerMap Pre-built map of error cases to handlers.
+     */
+    public ClientResponseHandler(IClient client, Map<PayloadCase, Handler> handlerMap,
+                                 Map<ErrorCase, Handler> errorHandlerMap) {
+        this.client = client;
+        this.handlerMap = new ConcurrentHashMap<>(handlerMap);
+        this.errorHandlerMap = new ConcurrentHashMap<>(errorHandlerMap);
     }
 
     /**
@@ -110,6 +129,14 @@ public class ClientResponseHandler {
         return false;
     }
 
+    /**
+     * Scans the given object's class for {@link ResponseHandler}-annotated methods and registers
+     * them via {@code getDeclaredMethods()} reflection.
+     *
+     * @deprecated Prefer explicit static registration via
+     *             {@link #ClientResponseHandler(IClient, Map, Map)}.
+     */
+    @Deprecated
     public ClientResponseHandler generateHandlers(@NonNull final MethodHandles.Lookup caller,
                                                   @NonNull final Object o) {
         Arrays.stream(o.getClass().getDeclaredMethods())
@@ -160,6 +187,14 @@ public class ClientResponseHandler {
         return this;
     }
 
+    /**
+     * Scans the given object's class for {@link ServerErrorsHandler}-annotated methods and
+     * registers them via {@code getDeclaredMethods()} reflection.
+     *
+     * @deprecated Prefer explicit static registration via
+     *             {@link #ClientResponseHandler(IClient, Map, Map)}.
+     */
+    @Deprecated
     public ClientResponseHandler generateErrorHandlers(@NonNull final MethodHandles.Lookup caller,
                                                        @NonNull final Object o) {
         Arrays.stream(o.getClass().getDeclaredMethods())
