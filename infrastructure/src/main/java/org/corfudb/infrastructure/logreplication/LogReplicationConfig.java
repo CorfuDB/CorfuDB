@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 
@@ -30,6 +31,14 @@ public class LogReplicationConfig {
 
     // Log Replication message timeout time in milliseconds
     public static final int DEFAULT_TIMEOUT_MS = 5000;
+
+    // How long (ms) the source keeps waiting for the sink to acknowledge the end of a snapshot transfer without
+    // any progress in the acknowledged sequence number, before it gives up on the attempt and starts a new one.
+    public static final long DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS = 5 * 60 * 1000L;
+
+    // Same as above while the snapshot data is being sent: how long the source keeps retransmitting data the sink
+    // does not acknowledge (not even the sequence number advancing) before it gives up on the attempt.
+    public static final long DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS = 5 * 60 * 1000L;
 
     // Log Replication default max number of messages generated at the active cluster for each batch
     public static final int DEFAULT_MAX_NUM_MSG_PER_BATCH = 5;
@@ -135,5 +144,32 @@ public class LogReplicationConfig {
         this.replicatedStreamsToDrop = configManager.getStreamsToDrop();
         this.streamsIdToNameMap = new HashMap<>();
         streamsToReplicate.forEach(stream -> streamsIdToNameMap.put(CorfuRuntime.getStreamID(stream), stream));
+    }
+
+    /**
+     * Read a positive number from a properties file. A missing key gives the default, a malformed or non-positive
+     * value is reported and also gives the default: a bad value must never prevent Log Replication from starting.
+     *
+     * @param props        properties
+     * @param key          property name
+     * @param defaultValue value to use when the property is missing or invalid
+     * @return the configured value, or the default
+     */
+    public static long readPositiveLong(Properties props, String key, long defaultValue) {
+        String value = props.getProperty(key);
+        if (value == null) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value.trim());
+            if (parsed > 0) {
+                return parsed;
+            }
+        } catch (NumberFormatException nfe) {
+            // Reported below
+        }
+        log.error("Invalid value '{}' for {}, it must be a positive number. Using the default {}",
+                value, key, defaultValue);
+        return defaultValue;
     }
 }

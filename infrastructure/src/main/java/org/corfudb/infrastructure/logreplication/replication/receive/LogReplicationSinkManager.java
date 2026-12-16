@@ -6,6 +6,7 @@ import com.google.protobuf.TextFormat;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.corfudb.common.config.ConfigParamNames;
+import org.corfudb.common.metrics.micrometer.MeterRegistryProvider;
 import org.corfudb.common.util.ObservableValue;
 import org.corfudb.infrastructure.ServerContext;
 import org.corfudb.infrastructure.logreplication.LogReplicationConfig;
@@ -30,12 +31,15 @@ import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.corfudb.protocols.CorfuProtocolCommon.getUUID;
 import static org.corfudb.protocols.CorfuProtocolCommon.getUuidMsg;
@@ -104,6 +108,30 @@ public class LogReplicationSinkManager implements DataReceiver {
 
     private int waitMsBeforeSnapshotApply;
 
+    // Snapshot admission gate: bounds the number of un-reclaimed copies of the data that restarted snapshot syncs
+    // can leave in the log (see SnapshotAdmissionGate). Values can be overridden in the replication config file.
+    private static final boolean DEFAULT_ADMISSION_GATE_ENABLED = true;
+    private static final int DEFAULT_ADMISSION_MAX_COPIES = 3;
+    private static final long DEFAULT_ADMISSION_MAX_HOLD_MS = TimeUnit.HOURS.toMillis(4);
+    private static final long DEFAULT_ADMISSION_NUDGE_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+
+    private boolean admissionGateEnabled = DEFAULT_ADMISSION_GATE_ENABLED;
+    private int admissionMaxCopies = DEFAULT_ADMISSION_MAX_COPIES;
+    private long admissionMaxHoldMs = DEFAULT_ADMISSION_MAX_HOLD_MS;
+    private long reclaimNudgeIntervalMs = DEFAULT_ADMISSION_NUDGE_INTERVAL_MS;
+
+    private SnapshotAdmissionGate admissionGate;
+
+    // Runs the plugin's reclaim request off the replication thread, as the plugin can block for a long time.
+    private ExecutorService reclaimExecutor;
+    private final AtomicBoolean reclaimInFlight = new AtomicBoolean(false);
+    private volatile long lastReclaimNudgeMs = -1;
+
+    // Gate state for reporting only: whether the latest snapshot start was denied, and when that was last logged.
+    private volatile boolean admissionGated = false;
+    private volatile long lastGatedLogMs = -1;
+    private Optional<AtomicLong> admissionGatedGauge = Optional.empty();
+
     /**
      * Constructor Sink Manager
      *
@@ -150,6 +178,23 @@ public class LogReplicationSinkManager implements DataReceiver {
     }
 
     /**
+     * Constructor Sink Manager with the runtime and the snapshot sync plugin given, no server needed.
+     */
+    @VisibleForTesting
+    LogReplicationSinkManager(CorfuRuntime runtime, LogReplicationConfig config,
+                              LogReplicationMetadataManager metadataManager, ISnapshotSyncPlugin plugin) {
+        this.runtime = runtime;
+        this.pluginConfigFilePath = null;
+        this.snapshotSyncPlugin = plugin;
+        init(metadataManager, config);
+    }
+
+    @VisibleForTesting
+    RxState getRxState() {
+        return rxState;
+    }
+
+    /**
      * Initialize common parameters
      *
      * @param metadataManager metadata manager instance
@@ -169,6 +214,15 @@ public class LogReplicationSinkManager implements DataReceiver {
                         .setDaemon(true)
                         .setNameFormat("snapshotSyncApplyExecutor")
                         .build());
+
+        this.reclaimExecutor = Executors.newSingleThreadExecutor(
+                new ThreadFactoryBuilder()
+                        .setDaemon(true)
+                        .setNameFormat("snapshotSyncReclaimExecutor")
+                        .build());
+
+        this.admissionGatedGauge = MeterRegistryProvider.getInstance().map(registry ->
+                registry.gauge("logreplication.snapshot.admission.gated", new AtomicLong(0)));
 
         initWriterAndBufferMgr();
     }
@@ -199,10 +253,13 @@ public class LogReplicationSinkManager implements DataReceiver {
     private void initWriterAndBufferMgr() {
         // Read config first before init other components.
         readConfig();
+        admissionGate = new SnapshotAdmissionGate(admissionGateEnabled, admissionMaxCopies, admissionMaxHoldMs);
 
         // Instantiate Snapshot Sync Plugin, this is an external service which will be triggered on start and end
         // of a snapshot sync.
-        snapshotSyncPlugin = getOnSnapshotSyncPlugin();
+        if (snapshotSyncPlugin == null) {
+            snapshotSyncPlugin = getOnSnapshotSyncPlugin();
+        }
 
         snapshotWriter = new StreamsSnapshotWriter(runtime, config, logReplicationMetadataManager);
         logEntryWriter = new LogEntryWriter(config, logReplicationMetadataManager);
@@ -238,6 +295,7 @@ public class LogReplicationSinkManager implements DataReceiver {
             bufferSize = Integer.parseInt(props.getProperty("log_reader_max_retry", Integer.toString(bufferSize)));
             ackCycleCnt = Integer.parseInt(props.getProperty("log_writer_ack_cycle_count", Integer.toString(ackCycleCnt)));
             ackCycleTime = Integer.parseInt(props.getProperty("log_writer_ack_cycle_time", Integer.toString(ackCycleTime)));
+            readAdmissionConfig(props);
             reader.close();
         } catch (FileNotFoundException e) {
             log.warn("Config file {} does not exist.  Using default configs", CONFIG_FILE);
@@ -246,6 +304,28 @@ public class LogReplicationSinkManager implements DataReceiver {
         }
         log.info("Sink Manager Buffer config queue size {} ackCycleCnt {} ackCycleTime {}",
                 bufferSize, ackCycleCnt, ackCycleTime);
+        log.info("Snapshot admission config enabled={} maxCopies={} maxHoldMs={} nudgeIntervalMs={}",
+                admissionGateEnabled, admissionMaxCopies, admissionMaxHoldMs, reclaimNudgeIntervalMs);
+    }
+
+    /**
+     * Read the snapshot admission gate configuration. A malformed or non-positive value is reported and replaced
+     * by its default, it must never prevent the sink from starting.
+     */
+    @VisibleForTesting
+    void readAdmissionConfig(Properties props) {
+        admissionGateEnabled = Boolean.parseBoolean(props.getProperty("snapshot_admission_gate_enabled",
+                Boolean.toString(DEFAULT_ADMISSION_GATE_ENABLED)));
+        admissionMaxCopies = (int) Math.min(Integer.MAX_VALUE, readPositiveLong(props,
+                "snapshot_admission_max_copies", DEFAULT_ADMISSION_MAX_COPIES));
+        admissionMaxHoldMs = readPositiveLong(props, "snapshot_admission_max_hold_ms", DEFAULT_ADMISSION_MAX_HOLD_MS);
+        reclaimNudgeIntervalMs = readPositiveLong(props, "snapshot_admission_nudge_interval_ms",
+                DEFAULT_ADMISSION_NUDGE_INTERVAL_MS);
+    }
+
+    @VisibleForTesting
+    static long readPositiveLong(Properties props, String key, long defaultValue) {
+        return LogReplicationConfig.readPositiveLong(props, key, defaultValue);
     }
 
     /**
@@ -270,10 +350,23 @@ public class LogReplicationSinkManager implements DataReceiver {
             return null;
         }
 
-        if (isMessageFromNewSnapshotSync(message) && ongoingApply.get()) {
-            log.warn("Snapshot Apply for sync id {} is already ongoing.  Not accepting messages from a new Snapshot " +
-                "Sync Cycle.  Dropping message {}", lastSnapshotSyncId, message);
-            return null;
+        if (isMessageFromNewSnapshotSync(message)) {
+            if (ongoingApply.get()) {
+                log.warn("Snapshot Apply for sync id {} is already ongoing.  Not accepting messages from a new Snapshot " +
+                    "Sync Cycle.  Dropping message {}", lastSnapshotSyncId, message);
+                return null;
+            }
+
+            // Only a SNAPSHOT_START can begin a snapshot sync. Data of any other sync id belongs to an attempt that
+            // was not admitted (or is gone) and must not be applied nor acknowledged on behalf of the current one:
+            // the buffer manager acknowledges with its own sequence number, so the sender would evict messages
+            // the sink never processed.
+            if (message.getMetadata().getEntryType() != LogReplicationEntryType.SNAPSHOT_START) {
+                log.warn("Dropping {} of snapshot sync {}, current snapshot sync is {}",
+                        message.getMetadata().getEntryType(), getUUID(message.getMetadata().getSyncRequestId()),
+                        lastSnapshotSyncId);
+                return null;
+            }
         }
 
         // If it receives a SNAPSHOT_START message, prepare a transition
@@ -296,7 +389,11 @@ public class LogReplicationSinkManager implements DataReceiver {
             // sends the SNAPSHOT_END marker again, but the receiver has already transited to
             // the LOG_ENTRY_SYNC state.
             // In this case send the SNAPSHOT_TRANSFER_COMPLETE ack again so the sender can do the proper transition.
-            if (message.getMetadata().getEntryType() == LogReplicationEntryType.SNAPSHOT_END) {
+            // Only if this is the end of the snapshot sync that was last admitted (the sync id was checked above) and
+            // there is a buffer manager that processed it: it is not set after a restart.
+            if (message.getMetadata().getEntryType() == LogReplicationEntryType.SNAPSHOT_END
+                    && snapshotSinkBufferManager != null
+                    && message.getMetadata().getSnapshotTimestamp() == baseSnapshotTimestamp) {
                 LogReplicationEntryMetadataMsg ackMetadata = snapshotSinkBufferManager.generateAckMetadata(message);
                 if (ackMetadata.getEntryType() == LogReplicationEntryType.SNAPSHOT_TRANSFER_COMPLETE) {
                     log.warn("Resend snapshot sync transfer complete ack. Sink state={}, received={}", rxState,
@@ -384,9 +481,26 @@ public class LogReplicationSinkManager implements DataReceiver {
             return false;
         }
 
+        // Do not admit another full copy of the data while earlier ones are still un-reclaimed.
+        SnapshotAdmissionGate.Decision admission;
+        try {
+            admission = evaluateAdmission();
+        } catch (RuntimeException e) {
+            // Fail closed: admitting without knowing the accounting could leave an unaccounted copy. The sender
+            // resends the start, and a transient failure is retried.
+            log.warn("SNAPSHOT_ADMISSION_ERROR Cannot evaluate the snapshot admission for sync id {}. " +
+                    "Dropping snapshot start.", messageSnapshotId, e);
+            return false;
+        }
+        if (admission.getVerdict() == SnapshotAdmissionGate.Verdict.DENY) {
+            onSnapshotStartDenied(messageSnapshotId, admission);
+            return false;
+        }
+
         // Fails to set the baseSnapshot at the metadata store, it could be a out of date message,
         // or the current node is out of sync, ignore it.
-        if (!logReplicationMetadataManager.setBaseSnapshotStart(topologyConfigId, messageBaseSnapshot)) {
+        if (!logReplicationMetadataManager.setBaseSnapshotStart(topologyConfigId, messageBaseSnapshot,
+                admission.getRecord())) {
             log.warn("Sink Manager in state {} and received message {}. " +
                             "Dropping Message due to failure to update the metadata store {}",
                     rxState, entry.getMetadata(), logReplicationMetadataManager);
@@ -394,7 +508,118 @@ public class LogReplicationSinkManager implements DataReceiver {
         }
 
         lastSnapshotSyncId = messageSnapshotId;
+        onSnapshotStartAdmitted(messageSnapshotId, admission);
         return true;
+    }
+
+    private SnapshotAdmissionGate.Decision evaluateAdmission() {
+        SnapshotAdmissionGate.Record persisted = admissionGate.isEnabled() ?
+                logReplicationMetadataManager.getSnapshotAdmissionRecord() : null;
+        return admissionGate.evaluate(persisted,
+                () -> runtime.getAddressSpaceView().getTrimMark().getSequence(),
+                () -> runtime.getAddressSpaceView().getLogTail(),
+                System.currentTimeMillis());
+    }
+
+    private void onSnapshotStartAdmitted(UUID syncId, SnapshotAdmissionGate.Decision admission) {
+        if (admission.getVerdict() == SnapshotAdmissionGate.Verdict.ADMIT_AFTER_MAX_HOLD) {
+            log.warn("SNAPSHOT_ADMISSION_MAXHOLD Admitting snapshot sync {} with {} un-reclaimed copies after " +
+                    "waiting {} ms for the log to be trimmed. Is the checkpointer stalled?", syncId,
+                    admission.getCopies(), admissionMaxHoldMs);
+        }
+        if (admissionGated) {
+            log.info("SNAPSHOT_ADMISSION_OPEN Snapshot sync {} admitted, un-reclaimed copies={}, reclaimed={}",
+                    syncId, admission.getCopies(), admission.isReclaimed());
+            admissionGated = false;
+            lastGatedLogMs = -1;
+        }
+        admissionGatedGauge.ifPresent(gauge -> gauge.set(0));
+    }
+
+    /**
+     * A snapshot start was not admitted. Nothing of the denied attempt is recorded, written or acknowledged, the
+     * sender keeps retransmitting it and it is evaluated again every time. Meanwhile ask the plugin to let the log be
+     * reclaimed so the gate can open.
+     */
+    private void onSnapshotStartDenied(UUID syncId, SnapshotAdmissionGate.Decision admission) {
+        long now = System.currentTimeMillis();
+        admissionGated = true;
+        admissionGatedGauge.ifPresent(gauge -> gauge.set(1));
+
+        if (lastGatedLogMs < 0 || now - lastGatedLogMs >= reclaimNudgeIntervalMs) {
+            lastGatedLogMs = now;
+            log.warn("SNAPSHOT_ADMISSION_GATED Snapshot sync {} not admitted: {} copies of the data are not " +
+                    "reclaimed yet (max {}). It is admitted once the log is trimmed, or in at most {} ms.", syncId,
+                    admission.getCopies(), admissionMaxCopies, admission.getHoldRemainingMs());
+        }
+
+        // The attempt that was in transfer has been replaced by the sender, whatever it still sends must not be
+        // acknowledged. An apply in progress is never interrupted.
+        synchronized (this) {
+            if (rxState == RxState.SNAPSHOT_SYNC
+                    && snapshotWriter.getPhase() == StreamsSnapshotWriter.Phase.TRANSFER_PHASE) {
+                rxState = RxState.LOG_ENTRY_SYNC;
+                log.warn("SNAPSHOT_ADMISSION_GATED Abandoning the transfer of snapshot sync {} in favour of {}",
+                        lastSnapshotSyncId, syncId);
+            }
+        }
+
+        requestReclaim(now);
+    }
+
+    /**
+     * Ask the plugin to let checkpoint/trim run, at most once per nudge interval and never concurrently.
+     */
+    private void requestReclaim(long now) {
+        if (lastReclaimNudgeMs >= 0 && now - lastReclaimNudgeMs < reclaimNudgeIntervalMs) {
+            return;
+        }
+        if (isSnapshotApplyPending()) {
+            // The end of the apply releases the checkpointer. Doing it earlier could lose the shadow streams.
+            return;
+        }
+        if (!reclaimInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        lastReclaimNudgeMs = now;
+        try {
+            reclaimExecutor.submit(() -> {
+                try {
+                    String plugin = snapshotSyncPlugin.getClass().getSimpleName();
+                    log.info("Enter onSnapshotSyncReclaimRequested :: {}", plugin);
+                    snapshotSyncPlugin.onSnapshotSyncReclaimRequested(runtime);
+                    log.info("Exit onSnapshotSyncReclaimRequested :: {}", plugin);
+                } catch (Throwable t) {
+                    log.warn("onSnapshotSyncReclaimRequested failed, it is retried later", t);
+                } finally {
+                    reclaimInFlight.set(false);
+                }
+            });
+        } catch (RejectedExecutionException ree) {
+            reclaimInFlight.set(false);
+            log.warn("Sink manager is shutting down, reclaim request not submitted");
+        }
+    }
+
+    /**
+     * A snapshot sync whose transfer is complete but not applied: it is being applied or about to be resumed.
+     * Unknown state is treated as pending, so the plugin is not called without knowing.
+     */
+    private boolean isSnapshotApplyPending() {
+        try {
+            long started = logReplicationMetadataManager.getLastStartedSnapshotTimestamp();
+            return started >= 0 && logReplicationMetadataManager.getLastTransferredSnapshotTimestamp() == started
+                    && logReplicationMetadataManager.getLastAppliedSnapshotTimestamp() != started;
+        } catch (RuntimeException e) {
+            log.warn("Cannot read the snapshot sync state, skipping the reclaim request", e);
+            return true;
+        }
+    }
+
+    @VisibleForTesting
+    void setAdmissionGate(SnapshotAdmissionGate gate, long reclaimNudgeIntervalMs) {
+        this.admissionGate = gate;
+        this.reclaimNudgeIntervalMs = reclaimNudgeIntervalMs;
     }
 
     /**
@@ -603,6 +828,7 @@ public class LogReplicationSinkManager implements DataReceiver {
     public void shutdown() {
         this.runtime.shutdown();
         this.applyExecutor.shutdownNow();
+        this.reclaimExecutor.shutdownNow();
     }
 
     /**
