@@ -87,6 +87,21 @@ public abstract class SenderBufferManager {
     private Optional<AtomicLong> ackCounter = Optional.empty();
 
     /*
+     * Interval (ms) between two warnings while the receiver does not acknowledge anything.
+     */
+    private static final long ACK_STALL_LOG_INTERVAL_MS = 60_000;
+
+    /*
+     * Start (ms, wall clock) of the current period without ACKs, 0 when the receiver is acknowledging.
+     */
+    private long ackStallStartMs = 0;
+
+    /*
+     * Last time (ms, wall clock) the current period without ACKs was reported.
+     */
+    private long ackStallLastLogMs = 0;
+
+    /*
      * The messages sent to the receiver that have not been ACKed yet.
      */
     @Getter
@@ -182,7 +197,10 @@ public abstract class SenderBufferManager {
         LogReplicationEntryMsg newMessage = overrideMetadata(message, metadata);
         pendingMessages.append(newMessage);
         CompletableFuture<LogReplicationEntryMsg> cf = dataSender.send(newMessage);
-        addCFToAcked(message, cf);
+        // Track the ACK by the sequence number that was assigned, not the one the caller's message carries
+        // (as the variant with metrics does). Otherwise, for snapshot sync, every future is registered under the
+        // same key and a stale failed one hides the ACKs of the rest.
+        addCFToAcked(newMessage, cf);
         return cf;
     }
 
@@ -220,20 +238,34 @@ public abstract class SenderBufferManager {
      * Resend the messages in the queue if they have timed out.
      */
     public LogReplicationEntryMsg resend() {
+        return resend(false);
+    }
+
+    /**
+     * Resend the messages in the queue if they have timed out, or all of them when forced.
+     *
+     * @param forceResend resend every pending message, even if it has not timed out yet
+     */
+    public LogReplicationEntryMsg resend(boolean forceResend) {
         LogReplicationEntryMsg ack = null;
-        boolean force = false;
+        boolean force = forceResend;
         try {
             ack = processAcks();
+            if (ack != null) {
+                onAckReceived();
+            }
         } catch (TimeoutException te) {
             // Exceptions thrown directly from the CompletableFuture.anyOf(cfs)
-            log.warn("Caught a timeout exception while processing ACKs", te);
+            onAckTimeout(te);
             force = true;
         } catch (ExecutionException ee) {
             // Exceptions thrown from the send message completable future will be wrapped around ExecutionException
-            log.warn("Caught an execution exception while processing ACKs", ee);
             final Throwable cause = ee.getCause();
             if (cause instanceof TimeoutException) {
+                onAckTimeout(ee);
                 force = true;
+            } else {
+                log.warn("Caught an execution exception while processing ACKs", ee);
             }
         } catch (Exception e) {
             log.warn("Caught an exception while processing ACKs.", e);
@@ -260,6 +292,39 @@ public abstract class SenderBufferManager {
         return ack;
     }
 
+
+    /**
+     * Report a period without ACKs once with its start, and then at most once per {@link #ACK_STALL_LOG_INTERVAL_MS}
+     * with its duration, instead of a warning with a stack trace on every retry.
+     */
+    private void onAckTimeout(Exception timeout) {
+        long now = System.currentTimeMillis();
+        if (ackStallStartMs == 0) {
+            ackStallStartMs = now;
+            ackStallLastLogMs = now;
+            log.warn("No ACK received from the receiver within {} ms, {} message(s) pending. Retrying. Cause: {}",
+                    timeoutTimer, pendingMessages.getSize(), timeout.toString());
+        } else if (now - ackStallLastLogMs >= ACK_STALL_LOG_INTERVAL_MS) {
+            ackStallLastLogMs = now;
+            log.warn("No ACK received from the receiver for {} s, {} message(s) pending. Still retrying.",
+                    TimeUnit.MILLISECONDS.toSeconds(now - ackStallStartMs), pendingMessages.getSize());
+        }
+    }
+
+    private void onAckReceived() {
+        if (ackStallStartMs != 0) {
+            log.info("ACK received from the receiver again after {} s without ACKs.",
+                    TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis() - ackStallStartMs));
+            ackStallStartMs = 0;
+        }
+    }
+
+    /**
+     * Sequence number assigned to the last message handed to {@link #sendWithBuffering}.
+     */
+    public long getLastSentSequenceNumber() {
+        return snapshotSyncSequenceNumber - 1;
+    }
 
     /**
      * Reset the buffer state

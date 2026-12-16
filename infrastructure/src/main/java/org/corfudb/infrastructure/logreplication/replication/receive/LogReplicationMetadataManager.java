@@ -38,10 +38,12 @@ import org.corfudb.util.retry.RetryNeededException;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.corfudb.protocols.service.CorfuProtocolMessage.getResponseMsg;
@@ -60,6 +62,12 @@ public class LogReplicationMetadataManager {
     public static final String LR_STATUS_STREAM_TAG = "lr_status";
     public static final String REPLICATION_EVENT_TABLE_NAME = "LogReplicationEventTable";
     public static final String LR_STREAM_TAG = "log_replication";
+
+    // Keys describing the sink's log (not the replication topology), kept across topology config id changes.
+    private static final Set<LogReplicationMetadataType> SNAPSHOT_ADMISSION_KEYS = Collections.unmodifiableSet(
+            EnumSet.of(LogReplicationMetadataType.SNAPSHOT_ATTEMPTS_SINCE_RECLAIM,
+                    LogReplicationMetadataType.SNAPSHOT_ATTEMPT_START_TAIL,
+                    LogReplicationMetadataType.SNAPSHOT_LAST_ADMIT_TIME_MS));
 
     @Getter
     private final CorfuStore corfuStore;
@@ -245,6 +253,23 @@ public class LogReplicationMetadataManager {
         return queryMetadata(LogReplicationMetadataType.LAST_LOG_ENTRY_APPLIED);
     }
 
+    /**
+     * Read the snapshot admission accounting across the same timestamp. A value that was never written reads as -1.
+     */
+    public SnapshotAdmissionGate.Record getSnapshotAdmissionRecord() {
+        Map<LogReplicationMetadataType, Long> metadata;
+        try (TxnContext txn = corfuStore.txn(NAMESPACE)) {
+            metadata = queryMetadata(txn, LogReplicationMetadataType.SNAPSHOT_ATTEMPTS_SINCE_RECLAIM,
+                    LogReplicationMetadataType.SNAPSHOT_ATTEMPT_START_TAIL,
+                    LogReplicationMetadataType.SNAPSHOT_LAST_ADMIT_TIME_MS);
+            txn.commit();
+        }
+        return new SnapshotAdmissionGate.Record(
+                metadata.get(LogReplicationMetadataType.SNAPSHOT_ATTEMPTS_SINCE_RECLAIM),
+                metadata.get(LogReplicationMetadataType.SNAPSHOT_ATTEMPT_START_TAIL),
+                metadata.get(LogReplicationMetadataType.SNAPSHOT_LAST_ADMIT_TIME_MS));
+    }
+
     public ResponseMsg getMetadataResponse(HeaderMsg header) {
         LogReplication.LogReplicationMetadataResponseMsg metadataMsg = LogReplication.LogReplicationMetadataResponseMsg
                 .newBuilder()
@@ -302,7 +327,7 @@ public class LogReplicationMetadataManager {
                             } else {
                                 appendUpdate(txn, type, version);
                             }
-                        } else {
+                        } else if (!SNAPSHOT_ADMISSION_KEYS.contains(type)) {
                             appendUpdate(txn, type, Address.NON_ADDRESS);
                         }
                     }
@@ -338,6 +363,16 @@ public class LogReplicationMetadataManager {
      *         false, otherwise
      */
     public boolean setBaseSnapshotStart(long topologyConfigId, long ts) {
+        return setBaseSnapshotStart(topologyConfigId, ts, null);
+    }
+
+    /**
+     * Same as {@link #setBaseSnapshotStart(long, long)}, additionally persisting the snapshot admission
+     * accounting in the same transaction, so admitting an attempt and recording it are atomic.
+     *
+     * @param admission accounting to persist, null to leave it untouched
+     */
+    public boolean setBaseSnapshotStart(long topologyConfigId, long ts, SnapshotAdmissionGate.Record admission) {
         try (TxnContext txn = corfuStore.txn(NAMESPACE)) {
             Map<LogReplicationMetadataType, Long> metadataMap = queryMetadata(txn, LogReplicationMetadataType.TOPOLOGY_CONFIG_ID,
                     LogReplicationMetadataType.LAST_SNAPSHOT_STARTED);
@@ -366,6 +401,14 @@ public class LogReplicationMetadataManager {
             appendUpdate(txn, LogReplicationMetadataType.LAST_SNAPSHOT_APPLIED, Address.NON_ADDRESS);
             appendUpdate(txn, LogReplicationMetadataType.LAST_SNAPSHOT_TRANSFERRED_SEQUENCE_NUMBER, Address.NON_ADDRESS);
             appendUpdate(txn, LogReplicationMetadataType.LAST_LOG_ENTRY_BATCH_PROCESSED, Address.NON_ADDRESS);
+
+            if (admission != null) {
+                appendUpdate(txn, LogReplicationMetadataType.SNAPSHOT_ATTEMPTS_SINCE_RECLAIM,
+                        admission.getAttemptsSinceReclaim());
+                appendUpdate(txn, LogReplicationMetadataType.SNAPSHOT_ATTEMPT_START_TAIL, admission.getStartTail());
+                appendUpdate(txn, LogReplicationMetadataType.SNAPSHOT_LAST_ADMIT_TIME_MS,
+                        admission.getLastAdmitTimeMs());
+            }
 
             txn.commit();
 
@@ -947,7 +990,12 @@ public class LogReplicationMetadataManager {
         DATA_CONSISTENT_ON_STANDBY("dataConsistentOnStandby"),
         SNAPSHOT_SYNC_TYPE("snapshotSyncType"),
         SNAPSHOT_SYNC_COMPLETE_TIME("snapshotSyncCompleteTime"),
-        LAST_LOG_ENTRY_APPLIED("lastLongEntryApplied");
+        LAST_LOG_ENTRY_APPLIED("lastLongEntryApplied"),
+        // Snapshot admission accounting, see SnapshotAdmissionGate. These describe the sink's log, so they are
+        // not reset when the topology config id changes. Older versions ignore keys they do not know.
+        SNAPSHOT_ATTEMPTS_SINCE_RECLAIM("snapshotAttemptsSinceReclaim"),
+        SNAPSHOT_ATTEMPT_START_TAIL("snapshotAttemptStartTail"),
+        SNAPSHOT_LAST_ADMIT_TIME_MS("snapshotLastAdmitTimeMs");
 
         @Getter
         String val;

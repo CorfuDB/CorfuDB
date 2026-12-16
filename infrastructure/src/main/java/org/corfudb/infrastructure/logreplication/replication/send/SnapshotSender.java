@@ -22,16 +22,25 @@ import org.corfudb.runtime.LogReplication.LogReplicationEntryType;
 import org.corfudb.runtime.exceptions.TrimmedException;
 import org.corfudb.runtime.view.Address;
 
+import java.io.File;
+import java.io.FileReader;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.DEFAULT_MAX_NUM_MSG_PER_BATCH;
+import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS;
+import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS;
 import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.DEFAULT_TIMEOUT_MS;
+import static org.corfudb.infrastructure.logreplication.LogReplicationConfig.readPositiveLong;
 import static org.corfudb.protocols.CorfuProtocolCommon.getUuidMsg;
 import static org.corfudb.protocols.service.CorfuProtocolLogReplication.getLrEntryAckMsg;
 
@@ -90,9 +99,89 @@ public class SnapshotSender {
                 registry.gauge("logreplication.messages",
                         ImmutableList.of(Tag.of("replication.type", "snapshot")),
                         new AtomicLong(0)));
+        readConfig();
     }
 
-    private CompletableFuture<LogReplicationEntryMsg> snapshotSyncAck;
+    /**
+     * Read the idle budgets from the replication config file. A missing file or key gives the defaults, and so does
+     * an invalid value (reported), it must never prevent the sender from starting.
+     */
+    private void readConfig() {
+        File configFile = new File(SenderBufferManager.config_file);
+        if (!configFile.exists()) {
+            return;
+        }
+        try (FileReader reader = new FileReader(configFile)) {
+            Properties props = new Properties();
+            props.load(reader);
+            readIdleBudgets(props);
+        } catch (Exception e) {
+            log.warn("Using the default snapshot sync ACK idle budgets, could not read {}, cause={}",
+                    SenderBufferManager.config_file, e.getMessage());
+        }
+    }
+
+    @VisibleForTesting
+    void readIdleBudgets(Properties props) {
+        snapshotEndAckIdleBudgetMs = readPositiveLong(props, "snapshot_end_ack_idle_budget_ms",
+                DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS);
+        snapshotDataAckIdleBudgetMs = readPositiveLong(props, "snapshot_data_ack_idle_budget_ms",
+                DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS);
+        log.info("Snapshot sync ACK idle budgets :: end={} ms, data={} ms", snapshotEndAckIdleBudgetMs,
+                snapshotDataAckIdleBudgetMs);
+    }
+
+    // ACK future of the SNAPSHOT_END message currently being waited for. Package-private for tests.
+    @VisibleForTesting
+    CompletableFuture<LogReplicationEntryMsg> snapshotSyncAck;
+
+    // Time without any progress of the sink's acknowledged sequence number after which the wait for the end of the
+    // snapshot transfer is abandoned. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndAckIdleBudgetMs = DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS;
+
+    // Same, while the data of the snapshot is being sent. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotDataAckIdleBudgetMs = DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS;
+
+    // Progress of the sink's acknowledged sequence number while the data is being sent: the highest number seen
+    // and when it last advanced (or when there was last nothing to wait for), -1 if not started.
+    private volatile long dataAckProgressSeqNum = Address.NON_ADDRESS;
+    private volatile long dataAckLastProgressMs = -1;
+
+    // Time to wait for a single ACK before retransmitting. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndAckAttemptTimeoutMs = DEFAULT_TIMEOUT_MS;
+
+    // Pause between retransmissions while the sink reports that it has not reached the end marker yet.
+    // Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndRetransmitPauseMs = 1000;
+
+    /**
+     * State of the wait for the ACK of the end of the snapshot transfer, null when not waiting.
+     *
+     * The wait is split in steps, one per {@link #transmit} call, so the thread of the (shared) worker pool is given
+     * back between steps, as it is while the data is being sent.
+     */
+    private static final class EndAckWait {
+        // Sequence number of the end marker
+        final long endSeqNum;
+        // Highest sequence number the sink acknowledged so far
+        long highestSeqNum;
+        // Highest sequence number at the last time the sink made progress, and when that was
+        long progressSeqNum;
+        long lastProgressMs;
+
+        EndAckWait(long endSeqNum, long highestSeqNum) {
+            this.endSeqNum = endSeqNum;
+            this.highestSeqNum = highestSeqNum;
+            this.progressSeqNum = highestSeqNum;
+            this.lastProgressMs = System.currentTimeMillis();
+        }
+    }
+
+    private volatile EndAckWait endAckWait;
 
     /**
      * Initiate Snapshot Sync, this entails reading and sending data for a given snapshot.
@@ -100,12 +189,18 @@ public class SnapshotSender {
      * @param snapshotSyncEventId identifier of the event that initiated the snapshot sync
      */
     public void transmit(UUID snapshotSyncEventId, boolean forcedSnapshotSync) {
-        if (snapshotCompleted) {
+        if (snapshotCompleted && endAckWait == null) {
             // Since FSM is a perpetually running machine, InSnapshotSync.onEntry() is called even when an incoming
             // event is ignored for any reason.
             // This translates to transmit() being called even if the data has been successfully transferred. So we check
             // the flag and return immediately to avoid sending any un-required data
             log.info("The snapshot sync data for {} has already been sent to remote.", snapshotSyncEventId);
+            return;
+        }
+
+        if (endAckWait != null) {
+            // All the data was sent, waiting for the sink to acknowledge it
+            waitForTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
             return;
         }
 
@@ -123,6 +218,11 @@ public class SnapshotSender {
             // Read and Send Batch Size messages, unless snapshot is completed before (endRead)
             // or snapshot sync is stopped
             dataSenderBufferManager.resend();
+
+            if (!stopSnapshotSync.get() && isDataAckStalled(snapshotSyncEventId)) {
+                snapshotSyncCancel(snapshotSyncEventId, LogReplicationError.UNKNOWN, forcedSnapshotSync);
+                return;
+            }
 
             while (messagesSent < maxNumSnapshotMsgPerBatch && !dataSenderBufferManager.getPendingMessages().isFull() &&
                     !snapshotCompleted && !stopSnapshotSync.get()) {
@@ -152,31 +252,9 @@ public class SnapshotSender {
             }
 
             if (snapshotCompleted) {
-                // Block until ACK from last sent message is received
-                try {
-                    // TODO V2: the fix to retry for the last msg incase of ack timeout is present in PR 3750
-                    LogReplicationEntryMsg ack = snapshotSyncAck.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    if (ack.getMetadata().getSnapshotTimestamp() == baseSnapshotTimestamp &&
-                            ack.getMetadata().getEntryType().equals(LogReplicationEntryType.SNAPSHOT_TRANSFER_COMPLETE)) {
-                        // Snapshot Sync Transfer Completed
-                        log.info("Snapshot sync transfer completed for {} on timestamp={}, ack={}", snapshotSyncEventId,
-                                baseSnapshotTimestamp, TextFormat.shortDebugString(ack.getMetadata()));
-                        snapshotSyncTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
-                    } else {
-                        log.warn("Expected ack for {}, but received for a different snapshot {}", baseSnapshotTimestamp,
-                                ack.getMetadata());
-                        throw new Exception("Wrong base snapshot ack");
-                    }
-                } catch (Exception e) {
-                    log.error("Exception caught while blocking on snapshot sync {}, ack for {}",
-                            snapshotSyncEventId, baseSnapshotTimestamp, e);
-                    if (snapshotSyncAck.isCompletedExceptionally()) {
-                        log.error("Snapshot Sync completed exceptionally", e);
-                    }
-                    snapshotSyncCancel(snapshotSyncEventId, LogReplicationError.UNKNOWN, forcedSnapshotSync);
-                } finally {
-                    snapshotSyncAck = null;
-                }
+                // Wait for the ACK of the last sent message
+                startWaitingForSnapshotSyncAck();
+                waitForTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
             } else if (!cancel && !stopSnapshotSync.get()) {
                 // Maximum number of batch messages sent. This snapshot sync needs to continue.
 
@@ -193,12 +271,194 @@ public class SnapshotSender {
             try {
                 dataSenderBufferManager.sendWithBuffering(getSnapshotSyncStartMarker(snapshotSyncEventId));
                 snapshotSyncAck = dataSenderBufferManager.sendWithBuffering(getSnapshotSyncEndMarker(snapshotSyncEventId));
-                snapshotSyncAck.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                snapshotSyncTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
+                snapshotCompleted = true;
+                startWaitingForSnapshotSyncAck();
             } catch (Exception e) {
                 log.warn("Caught exception while sending data to sink.", e);
                 snapshotSyncCancel(snapshotSyncEventId, LogReplicationError.UNKNOWN, forcedSnapshotSync);
+                return;
             }
+            waitForTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
+        }
+    }
+
+    /**
+     * While the data of the snapshot is sent, the sink is considered stalled when messages are waiting to be
+     * acknowledged and its acknowledged sequence number has not advanced for {@link #snapshotDataAckIdleBudgetMs}.
+     * Time during which nothing is waiting for an ACK does not count. A sink that is slow but advancing is never
+     * considered stalled.
+     *
+     * @return true if the attempt should be abandoned
+     */
+    @VisibleForTesting
+    boolean isDataAckStalled(UUID snapshotSyncEventId) {
+        final long now = System.currentTimeMillis();
+        final long highestAck = dataSenderBufferManager.maxAckTimestamp;
+
+        if (dataAckLastProgressMs < 0 || highestAck > dataAckProgressSeqNum
+                || dataSenderBufferManager.getPendingMessages().isEmpty()) {
+            dataAckProgressSeqNum = Math.max(dataAckProgressSeqNum, highestAck);
+            dataAckLastProgressMs = now;
+            return false;
+        }
+
+        if (now - dataAckLastProgressMs < snapshotDataAckIdleBudgetMs) {
+            return false;
+        }
+
+        log.warn("Snapshot sync {} on base snapshot {} abandoned. No progress acknowledged by the sink for {} ms " +
+                        "while sending data, highest sequence number acknowledged={}, last sent={}",
+                snapshotSyncEventId, baseSnapshotTimestamp, snapshotDataAckIdleBudgetMs, highestAck,
+                dataSenderBufferManager.getLastSentSequenceNumber());
+        return true;
+    }
+
+    /**
+     * One step of the wait for the sink to acknowledge the transfer: completes the transfer, cancels the snapshot
+     * sync, or gives the thread back and continues later.
+     */
+    private void waitForTransferComplete(UUID snapshotSyncEventId, boolean forcedSnapshotSync) {
+        try {
+            LogReplicationEntryMsg ack = pollSnapshotSyncAck(snapshotSyncEventId);
+            if (ack != null) {
+                endAckWait = null;
+                // Snapshot Sync Transfer Completed
+                log.info("Snapshot sync transfer completed for {} on timestamp={}, ack={}", snapshotSyncEventId,
+                        baseSnapshotTimestamp, TextFormat.shortDebugString(ack.getMetadata()));
+                snapshotSyncAck = null;
+                snapshotSyncTransferComplete(snapshotSyncEventId, forcedSnapshotSync);
+            } else {
+                // Not acknowledged yet: let other tasks and events run in between, and come back.
+                fsm.input(new LogReplicationEvent(LogReplicationEventType.SNAPSHOT_SYNC_CONTINUE,
+                        new LogReplicationEventMetadata(snapshotSyncEventId)));
+            }
+        } catch (CancellationException ce) {
+            // The snapshot sync was stopped (cancelled or replaced), whoever stopped it moves the FSM on.
+            log.info("Snapshot sync {} stopped while waiting for its transfer to be acknowledged",
+                    snapshotSyncEventId);
+            endAckWait = null;
+            snapshotSyncAck = null;
+        } catch (Exception e) {
+            logSnapshotAckFailure(snapshotSyncEventId, e);
+            endAckWait = null;
+            snapshotSyncCancel(snapshotSyncEventId, LogReplicationError.UNKNOWN, forcedSnapshotSync);
+            snapshotSyncAck = null;
+        }
+    }
+
+    @VisibleForTesting
+    void startWaitingForSnapshotSyncAck() {
+        endAckWait = new EndAckWait(dataSenderBufferManager.getLastSentSequenceNumber(),
+                dataSenderBufferManager.maxAckTimestamp);
+    }
+
+    /**
+     * Wait for the sink to acknowledge that it has received the whole snapshot (SNAPSHOT_END), for up to one request
+     * timeout, retransmitting what is not acknowledged.
+     *
+     * A slow sink can take longer than a single request timeout to get through the last messages, and the router
+     * drops a request, and with it a late ACK, once it times out. So instead of giving up at the first timeout, the
+     * pending messages (including the end marker) are retransmitted until the sink either confirms the transfer or
+     * stops making progress: the sink answers every message, even a duplicate, with the sequence number it has
+     * processed so far, and the wait is abandoned only after {@link #snapshotEndAckIdleBudgetMs} without that
+     * number advancing. A sink that is slow but advancing is never abandoned.
+     *
+     * @param snapshotSyncEventId identifier of the snapshot sync, used for logging
+     * @return the ACK confirming the transfer, null if the sink has not confirmed it yet
+     * @throws TimeoutException      the sink made no progress within the idle budget
+     * @throws CancellationException the snapshot sync was stopped while waiting
+     * @throws Exception             the sink acknowledged another snapshot, or sending failed
+     */
+    @VisibleForTesting
+    LogReplicationEntryMsg pollSnapshotSyncAck(UUID snapshotSyncEventId) throws Exception {
+        final EndAckWait wait = endAckWait;
+
+        if (stopSnapshotSync.get()) {
+            throw new CancellationException("Snapshot sync " + snapshotSyncEventId + " stopped");
+        }
+        if (System.currentTimeMillis() - wait.lastProgressMs >= snapshotEndAckIdleBudgetMs) {
+            throw new TimeoutException(String.format("No progress acknowledged by the sink for %d ms, " +
+                    "highest sequence number acknowledged=%d, end marker=%d", snapshotEndAckIdleBudgetMs,
+                    wait.highestSeqNum, wait.endSeqNum));
+        }
+
+        boolean sinkBehind = false;
+        try {
+            LogReplicationEntryMsg ack = snapshotSyncAck.get(snapshotEndAckAttemptTimeoutMs, TimeUnit.MILLISECONDS);
+            if (isEndOfTransferAck(ack)) {
+                return validateEndOfTransferAck(ack);
+            }
+            // The sink has not processed the end marker yet. Its ACK tells how far it got.
+            wait.highestSeqNum = Math.max(wait.highestSeqNum, ack.getMetadata().getSnapshotSyncSeqNum());
+            sinkBehind = true;
+        } catch (TimeoutException te) {
+            log.debug("Timed out waiting for the ACK of the end of snapshot sync {}", snapshotSyncEventId);
+        } catch (ExecutionException ee) {
+            // The router fails a request that exceeded its own timeout. Retransmit as for any other timeout.
+            if (!(ee.getCause() instanceof TimeoutException)) {
+                throw ee;
+            }
+            log.debug("Request for the end of snapshot sync {} timed out", snapshotSyncEventId);
+        }
+
+        if (sinkBehind) {
+            // Do not flood a sink that answers immediately but is still working through earlier messages.
+            TimeUnit.MILLISECONDS.sleep(snapshotEndRetransmitPauseMs);
+        }
+
+        // Retransmit everything that is not acknowledged yet, the end marker included. This registers a new
+        // request, and therefore a new future, for each retransmitted message.
+        LogReplicationEntryMsg ack = dataSenderBufferManager.resend(true);
+        if (ack != null && isEndOfTransferAck(ack)) {
+            return validateEndOfTransferAck(ack);
+        }
+        wait.highestSeqNum = Math.max(wait.highestSeqNum, dataSenderBufferManager.maxAckTimestamp);
+        if (wait.highestSeqNum > wait.progressSeqNum) {
+            // The sink got through more messages, so it is slow but alive: restart the idle clock.
+            wait.progressSeqNum = wait.highestSeqNum;
+            wait.lastProgressMs = System.currentTimeMillis();
+        }
+
+        CompletableFuture<LogReplicationEntryMsg> resent =
+                dataSenderBufferManager.getPendingCompletableFutureForAcks().get(wait.endSeqNum);
+        if (resent != null) {
+            snapshotSyncAck = resent;
+        } else {
+            // Only acknowledged messages are removed, and that would have been the end of transfer ACK above.
+            log.warn("No pending request for the end of snapshot sync {} (sequence number {})",
+                    snapshotSyncEventId, wait.endSeqNum);
+            TimeUnit.MILLISECONDS.sleep(snapshotEndRetransmitPauseMs);
+        }
+        return null;
+    }
+
+    private static boolean isEndOfTransferAck(LogReplicationEntryMsg ack) {
+        return ack.getMetadata().getEntryType().equals(LogReplicationEntryType.SNAPSHOT_TRANSFER_COMPLETE);
+    }
+
+    /**
+     * An ACK confirming the end of a transfer is only valid for the snapshot that is being sent.
+     */
+    private LogReplicationEntryMsg validateEndOfTransferAck(LogReplicationEntryMsg ack) throws Exception {
+        if (ack.getMetadata().getSnapshotTimestamp() != baseSnapshotTimestamp) {
+            log.warn("Expected ack for {}, but received for a different snapshot {}", baseSnapshotTimestamp,
+                    ack.getMetadata());
+            throw new Exception("Wrong base snapshot ack");
+        }
+        return ack;
+    }
+
+    private void logSnapshotAckFailure(UUID snapshotSyncEventId, Exception e) {
+        if (e instanceof TimeoutException) {
+            // Not a defect, the sink is unresponsive: a stack trace adds nothing.
+            log.error("Snapshot sync {} on base snapshot {} abandoned. {}", snapshotSyncEventId,
+                    baseSnapshotTimestamp, e.getMessage());
+            return;
+        }
+        log.error("Exception caught while blocking on snapshot sync {}, ack for {}",
+                snapshotSyncEventId, baseSnapshotTimestamp, e);
+        if (snapshotSyncAck != null && snapshotSyncAck.isCompletedExceptionally()) {
+            log.error("Snapshot Sync completed exceptionally", e);
         }
     }
 
@@ -310,6 +570,10 @@ public class SnapshotSender {
         stopSnapshotSync.set(false);
         startSnapshotSync = true;
         snapshotCompleted = false;
+        endAckWait = null;
+        snapshotSyncAck = null;
+        dataAckProgressSeqNum = Address.NON_ADDRESS;
+        dataAckLastProgressMs = -1;
     }
 
     /**
