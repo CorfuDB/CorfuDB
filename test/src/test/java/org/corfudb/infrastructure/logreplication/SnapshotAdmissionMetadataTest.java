@@ -38,12 +38,12 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void freshMetadata_hasNothingRecorded() {
+    public void freshMetadataHasNothingRecorded() {
         assertThat(metadataManager.getSnapshotAdmissionRecord()).isEqualTo(NOTHING_RECORDED);
     }
 
     @Test
-    public void admittedStart_persistsTheRecordWithTheStart() {
+    public void admittedStartPersistsTheRecordWithTheStart() {
         Record record = new Record(2, 300, 123456789L);
 
         assertThat(metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, record)).isTrue();
@@ -53,7 +53,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void laterAdmission_replacesTheRecord() {
+    public void laterAdmissionReplacesTheRecord() {
         metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, new Record(1, 300, 1000));
         Record second = new Record(2, 400, 2000);
 
@@ -63,7 +63,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void startWithoutRecord_leavesTheRecordUntouched() {
+    public void startWithoutRecordLeavesTheRecordUntouched() {
         Record record = new Record(2, 300, 1000);
         metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, record);
 
@@ -75,7 +75,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void startRejectedForAnotherTopology_doesNotRecordTheAttempt() {
+    public void startRejectedForAnotherTopologyDoesNotRecordTheAttempt() {
         Record record = new Record(1, 300, 1000);
 
         assertThat(metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID + 1, 250, record)).isFalse();
@@ -85,7 +85,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void record_survivesATopologyChange_whichResetsTheSnapshotProgress() {
+    public void recordSurvivesATopologyChangeWhichResetsTheSnapshotProgress() {
         Record record = new Record(2, 300, 1000);
         metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, record);
 
@@ -97,7 +97,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void record_survivesARestart() {
+    public void recordSurvivesARestart() {
         Record record = new Record(3, 700, 5000);
         metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, record);
 
@@ -108,7 +108,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
     }
 
     @Test
-    public void metadataToString_stillListsTheSnapshotKeysAndIncludesTheAdmissionKeys() {
+    public void metadataToStringStillListsTheSnapshotKeysAndIncludesTheAdmissionKeys() {
         metadataManager.setBaseSnapshotStart(TOPOLOGY_CONFIG_ID, 250, new Record(1, 300, 1000));
 
         assertThat(metadataManager.toString()).contains("250");
@@ -119,7 +119,7 @@ public class SnapshotAdmissionMetadataTest extends AbstractViewTest {
      * address that is not trimmed) afterwards. Checked against a real log rather than assumed.
      */
     @Test
-    public void gate_onARealLog_reclaimsOnlyOncePrefixTrimPassesTheRecordedTail() {
+    public void gateOnARealLogReclaimsOnlyOncePrefixTrimPassesTheRecordedTail() {
         assertThat(corfuRuntime.getAddressSpaceView().getTrimMark().getSequence()).isEqualTo(0);
 
         long epoch = corfuRuntime.getLayoutView().getLayout().getEpoch();

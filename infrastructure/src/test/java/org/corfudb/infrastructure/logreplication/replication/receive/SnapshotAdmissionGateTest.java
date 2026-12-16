@@ -26,7 +26,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void freshSink_admitsAndRecordsFirstAttempt() {
+    public void freshSinkAdmitsAndRecordsFirstAttempt() {
         Decision decision = evaluate(NOTHING_RECORDED, 0);
 
         assertThat(decision.getVerdict()).isEqualTo(Verdict.ADMIT);
@@ -35,7 +35,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void belowMaxCopies_admitsAndCountsAttempt() {
+    public void belowMaxCopiesAdmitsAndCountsAttempt() {
         Decision decision = evaluate(new Record(2, 100, NOW - 1), 0);
 
         assertThat(decision.getVerdict()).isEqualTo(Verdict.ADMIT);
@@ -45,7 +45,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void atMaxCopies_deniesWithoutRecord_andReportsHoldRemaining() {
+    public void atMaxCopiesDeniesWithoutRecordAndReportsHoldRemaining() {
         Decision decision = evaluate(new Record(MAX_COPIES, 100, NOW - 400), 0);
 
         assertThat(decision.getVerdict()).isEqualTo(Verdict.DENY);
@@ -55,7 +55,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void trimPassedRecordedTail_resetsCopiesToOne() {
+    public void trimPassedRecordedTailResetsCopiesToOne() {
         // The latest copy lies above startTail, so trimming past it leaves exactly that one copy.
         Decision decision = evaluate(new Record(MAX_COPIES, 100, NOW - 1), 101);
 
@@ -66,7 +66,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void trimMarkEqualToTail_doesNotCountAsReclaimed() {
+    public void trimMarkEqualToTailDoesNotCountAsReclaimed() {
         // The trim mark is the first untrimmed address: the tail itself is still there.
         Decision decision = evaluate(new Record(MAX_COPIES, 100, NOW - 1), 100);
 
@@ -75,7 +75,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void reclaimThenFillAgain_deniesAtMaxCopiesAgain() {
+    public void reclaimThenFillAgainDeniesAtMaxCopiesAgain() {
         Record afterReclaim = evaluate(new Record(MAX_COPIES, 100, NOW - 1), 101).getRecord();
         assertThat(afterReclaim.getAttemptsSinceReclaim()).isEqualTo(2);
 
@@ -87,7 +87,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void maxHoldElapsed_admitsOneMoreCopy() {
+    public void maxHoldElapsedAdmitsOneMoreCopy() {
         Decision decision = evaluate(new Record(MAX_COPIES, 100, NOW - MAX_HOLD_MS), 0);
 
         assertThat(decision.getVerdict()).isEqualTo(Verdict.ADMIT_AFTER_MAX_HOLD);
@@ -95,7 +95,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void maxHold_restartsFromEachAdmission() {
+    public void maxHoldRestartsFromEachAdmission() {
         Record afterMaxHold = evaluate(new Record(MAX_COPIES, 100, NOW - MAX_HOLD_MS), 0).getRecord();
 
         // Admitting the extra copy renews the hold, the next one has to wait the whole period again.
@@ -108,7 +108,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void unreadableTrimMark_isNotProofOfReclaim() {
+    public void unreadableTrimMarkIsNotProofOfReclaim() {
         Decision decision = gate.evaluate(new Record(MAX_COPIES, 100, NOW - 1),
                 () -> { throw new IllegalStateException("log unit unreachable"); }, () -> TAIL, NOW);
 
@@ -117,7 +117,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void unreadableTrimMark_stillAdmitsBelowMaxCopies() {
+    public void unreadableTrimMarkStillAdmitsBelowMaxCopies() {
         Decision decision = gate.evaluate(new Record(1, 100, NOW - 1),
                 () -> { throw new IllegalStateException("log unit unreachable"); }, () -> TAIL, NOW);
 
@@ -126,7 +126,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void unreadableLogTail_failsTheEvaluation() {
+    public void unreadableLogTailFailsTheEvaluation() {
         // Admitting without recording the tail would leave the accounting wrong: the caller must fail closed.
         assertThatThrownBy(() -> gate.evaluate(NOTHING_RECORDED, () -> 0,
                 () -> { throw new IllegalStateException("no tail"); }, NOW))
@@ -134,7 +134,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void noRecordedTail_cannotProveReclaim() {
+    public void noRecordedTailCannotProveReclaim() {
         // Attempts counted but the tail was never recorded (-1): the trim mark is not consulted at all.
         AtomicInteger trimMarkReads = new AtomicInteger();
         Decision decision = gate.evaluate(new Record(MAX_COPIES, -1, NOW - 1),
@@ -145,7 +145,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void maxCopiesOfOne_deniesSecondAttemptUntilReclaimed() {
+    public void maxCopiesOfOneDeniesSecondAttemptUntilReclaimed() {
         SnapshotAdmissionGate single = new SnapshotAdmissionGate(true, 1, MAX_HOLD_MS);
 
         Decision first = single.evaluate(NOTHING_RECORDED, () -> 0, () -> TAIL, NOW);
@@ -176,7 +176,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void disabled_alwaysAdmitsWithoutAccountingOrReads() {
+    public void disabledAlwaysAdmitsWithoutAccountingOrReads() {
         SnapshotAdmissionGate disabled = new SnapshotAdmissionGate(false, MAX_COPIES, MAX_HOLD_MS);
 
         Decision decision = disabled.evaluate(null,
@@ -189,7 +189,7 @@ public class SnapshotAdmissionGateTest {
     }
 
     @Test
-    public void invalidConfiguration_isRejected() {
+    public void invalidConfigurationIsRejected() {
         assertThatThrownBy(() -> new SnapshotAdmissionGate(true, 0, MAX_HOLD_MS))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new SnapshotAdmissionGate(true, MAX_COPIES, 0))

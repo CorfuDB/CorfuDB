@@ -91,11 +91,17 @@ public class SnapshotSenderAckWaitTest {
         sender.snapshotDataAckIdleBudgetMs = DATA_IDLE_BUDGET_MS;
 
         // The buffer manager waits for ACKs up to this long, 5 seconds by default.
-        Field timeoutTimer = SenderBufferManager.class.getDeclaredField("timeoutTimer");
-        timeoutTimer.setAccessible(true);
-        timeoutTimer.setInt(sender.getDataSenderBufferManager(), (int) ATTEMPT_TIMEOUT_MS);
+        setAckWaitTimeout(sender.getDataSenderBufferManager(), (int) ATTEMPT_TIMEOUT_MS);
 
         sender.reset();
+    }
+
+    // The timeout is private and has no setter: set it here rather than adding a production accessor for the test.
+    @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+    private static void setAckWaitTimeout(SenderBufferManager buffer, int timeoutMs) throws Exception {
+        Field timeoutTimer = SenderBufferManager.class.getDeclaredField("timeoutTimer");
+        timeoutTimer.setAccessible(true);
+        timeoutTimer.setInt(buffer, timeoutMs);
     }
 
     @After
@@ -108,7 +114,7 @@ public class SnapshotSenderAckWaitTest {
     // ---------------------------------------------------------------------------------------------------------
 
     @Test
-    public void endAckedInTime_transferCompletes_withoutRetransmission() {
+    public void endAckedInTimeTransferCompletesWithoutRetransmission() {
         queueReads(1);
 
         transmitUntilFinished();
@@ -118,7 +124,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void endAckLostByRouterTimeout_endIsRetransmittedAndTransferCompletes() {
+    public void endAckLostByRouterTimeoutEndIsRetransmittedAndTransferCompletes() {
         // The sink processes the end of the snapshot but its answer is lost: the router timed the request out. The
         // end marker used to be sent once, so this restarted the whole snapshot sync.
         sink.endResponsesLost = 1;
@@ -132,7 +138,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void endAckLostSeveralTimes_keepsRetransmittingWithinTheBudget() {
+    public void endAckLostSeveralTimesKeepsRetransmittingWithinTheBudget() {
         sink.endResponsesLost = 4;
         queueReads(1);
 
@@ -143,7 +149,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void sinkNotAtTheEndYet_nonFinalAckKeepsTheWaitGoing() {
+    public void sinkNotAtTheEndYetNonFinalAckKeepsTheWaitGoing() {
         // The sink answers the end marker with how far it got instead of the transfer complete.
         sink.endResponsesNotFinal = 2;
         queueReads(1);
@@ -155,7 +161,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void slowSinkThatKeepsAdvancing_isNotAbandonedEvenWhenTheWholeWaitExceedsTheBudget() {
+    public void slowSinkThatKeepsAdvancingIsNotAbandonedEvenWhenTheWholeWaitExceedsTheBudget() {
         // Every message takes longer than a request timeout to process. The wait for the end of the snapshot is longer
         // than the budget, but the sink makes progress all along: no cancel, no new snapshot sync.
         sink.processingTimeMs = 350;
@@ -169,7 +175,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void sinkWithoutProgress_isAbandonedAfterTheIdleBudget() {
+    public void sinkWithoutProgressIsAbandonedAfterTheIdleBudget() {
         sink.endUnresponsive = true;
         queueReads(1);
 
@@ -184,7 +190,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void stalledSinkThatRecovers_completesIfItAdvancesBeforeTheBudgetExpires() {
+    public void stalledSinkThatRecoversCompletesIfItAdvancesBeforeTheBudgetExpires() {
         // Nothing is processed for most of the budget, then the sink resumes.
         sink.stalledUntilMs = System.currentTimeMillis() + IDLE_BUDGET_MS / 2;
         queueReads(1);
@@ -195,7 +201,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void ackForADifferentSnapshot_cancelsTheSync() {
+    public void ackForADifferentSnapshotCancelsTheSync() {
         sink.wrongFinalAckSnapshot = BASE_SNAPSHOT + 7;
         queueReads(1);
 
@@ -205,7 +211,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void requestFailingForAnyOtherReason_cancelsTheSync() {
+    public void requestFailingForAnyOtherReasonCancelsTheSync() {
         sink.failEndWith = new IllegalStateException("channel closed");
         queueReads(1);
 
@@ -216,7 +222,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void snapshotSyncStoppedWhileWaiting_endsWithoutCancelNorCompletion() throws Exception {
+    public void snapshotSyncStoppedWhileWaitingEndsWithoutCancelNorCompletion() throws Exception {
         sink.endUnresponsive = true;
         queueReads(1);
         network.schedule(() -> sender.stop(), 100, TimeUnit.MILLISECONDS);
@@ -234,7 +240,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void noDataInTheLog_endIsAcknowledgedAndTransferCompletes() {
+    public void noDataInTheLogEndIsAcknowledgedAndTransferCompletes() {
         when(addressSpaceView.getLogTail()).thenReturn(-1L);
         sender.reset();
         sink.snapshot = -1;
@@ -247,7 +253,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void noDataInTheLog_unresponsiveSink_cancelsTheSync() {
+    public void noDataInTheLogUnresponsiveSinkCancelsTheSync() {
         when(addressSpaceView.getLogTail()).thenReturn(-1L);
         sender.reset();
         sender.snapshotEndAckIdleBudgetMs = 100;
@@ -259,7 +265,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void waitingForTheEndAck_givesTheThreadBackAfterEachStep() {
+    public void waitingForTheEndAckGivesTheThreadBackAfterEachStep() {
         // The thread belongs to a pool shared with other replication tasks: a wait of minutes must be many short ones
         sink.endUnresponsive = true;
         queueReads(1);
@@ -277,7 +283,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void afterTheTransferCompleted_furtherTransmitCallsSendNothing() {
+    public void afterTheTransferCompletedFurtherTransmitCallsSendNothing() {
         queueReads(1);
         transmitUntilFinished();
         int sentBefore = sink.sent.size();
@@ -290,7 +296,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void newSnapshotSync_forgetsTheWaitOfTheLastOne() {
+    public void newSnapshotSyncForgetsTheWaitOfTheLastOne() {
         sink.endUnresponsive = true;
         queueReads(1);
         sender.transmit(SYNC_ID, false);
@@ -307,7 +313,7 @@ public class SnapshotSenderAckWaitTest {
     // ---------------------------------------------------------------------------------------------------------
 
     @Test
-    public void dataPhase_sinkNeverAcknowledges_isAbandonedAfterTheIdleBudget() {
+    public void dataPhaseSinkNeverAcknowledgesIsAbandonedAfterTheIdleBudget() {
         // A sink that does not answer (for instance, one that does not admit the snapshot sync) used to keep the
         // source retransmitting the same window forever.
         sink.unresponsive = true;
@@ -325,7 +331,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void dataPhase_slowSinkThatKeepsAdvancing_isNotAbandoned() {
+    public void dataPhaseSlowSinkThatKeepsAdvancingIsNotAbandoned() {
         // The whole transfer takes longer than the budget, but every message is acknowledged in less than it.
         sink.processingTimeMs = 100;
         queueReads(12);
@@ -339,7 +345,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void dataPhase_stalledSinkThatRecovers_completesIfItAdvancesBeforeTheBudgetExpires() {
+    public void dataPhaseStalledSinkThatRecoversCompletesIfItAdvancesBeforeTheBudgetExpires() {
         sink.stalledUntilMs = System.currentTimeMillis() + DATA_IDLE_BUDGET_MS / 2;
         queueReads(3);
 
@@ -349,7 +355,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void dataPhase_stoppedSnapshotSync_isNotCancelledAgain() throws Exception {
+    public void dataPhaseStoppedSnapshotSyncIsNotCancelledAgain() throws Exception {
         sink.unresponsive = true;
         queueReads(30);
         sender.transmit(SYNC_ID, false);
@@ -364,7 +370,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void dataPhase_newSnapshotSync_startsTheIdleClockAgain() throws Exception {
+    public void dataPhaseNewSnapshotSyncStartsTheIdleClockAgain() throws Exception {
         sink.unresponsive = true;
         queueReads(30);
         sender.transmit(SYNC_ID, false);
@@ -380,7 +386,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void dataPhase_timeWithNothingToWaitFor_doesNotCount() throws Exception {
+    public void dataPhaseTimeWithNothingToWaitForDoesNotCount() throws Exception {
         // The source can take long to read the next batch: nothing is waiting for the sink then
         sender.snapshotDataAckIdleBudgetMs = 100;
         sender.getDataSenderBufferManager().sendWithBuffering(message(LogReplicationEntryType.SNAPSHOT_START));
@@ -399,7 +405,7 @@ public class SnapshotSenderAckWaitTest {
     // ---------------------------------------------------------------------------------------------------------
 
     @Test
-    public void idleBudgets_defaultToFiveMinutes() {
+    public void idleBudgetsDefaultToFiveMinutes() {
         sender.readIdleBudgets(new Properties());
 
         assertThat(sender.snapshotEndAckIdleBudgetMs).isEqualTo(5 * 60 * 1000L);
@@ -407,7 +413,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void idleBudgets_areReadFromTheConfig() {
+    public void idleBudgetsAreReadFromTheConfig() {
         Properties props = new Properties();
         props.setProperty("snapshot_end_ack_idle_budget_ms", " 1234 ");
         props.setProperty("snapshot_data_ack_idle_budget_ms", "5678");
@@ -419,7 +425,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void idleBudgets_invalidValuesFallBackToTheDefault() {
+    public void idleBudgetsInvalidValuesFallBackToTheDefault() {
         Properties props = new Properties();
         props.setProperty("snapshot_end_ack_idle_budget_ms", "soon");
         props.setProperty("snapshot_data_ack_idle_budget_ms", "0");
@@ -439,7 +445,7 @@ public class SnapshotSenderAckWaitTest {
     // ---------------------------------------------------------------------------------------------------------
 
     @Test
-    public void wait_stoppedBeforeStarting_throwsCancellation() {
+    public void waitStoppedBeforeStartingThrowsCancellation() {
         primeStartDataEnd();
         sender.stop();
 
@@ -447,7 +453,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void wait_noProgress_throwsTimeoutWithoutStackTraceNoise() {
+    public void waitNoProgressThrowsTimeoutWithoutStackTraceNoise() {
         sink.unresponsive = true;
         sender.snapshotEndAckIdleBudgetMs = 100;
         primeStartDataEnd();
@@ -458,7 +464,7 @@ public class SnapshotSenderAckWaitTest {
     }
 
     @Test
-    public void wait_returnsTheAckThatConfirmsTheTransfer() throws Exception {
+    public void waitReturnsTheAckThatConfirmsTheTransfer() throws Exception {
         primeStartDataEnd();
 
         LogReplicationEntryMsg ack = awaitSnapshotSyncAck();
@@ -472,7 +478,7 @@ public class SnapshotSenderAckWaitTest {
     // ---------------------------------------------------------------------------------------------------------
 
     @Test
-    public void bufferManager_lastSentSequenceNumberIsTheEndMarkers() {
+    public void bufferManagerLastSentSequenceNumberIsTheEndMarkers() {
         primeStartDataEnd();
 
         // START takes -1, the data message 0 and the end marker 1.

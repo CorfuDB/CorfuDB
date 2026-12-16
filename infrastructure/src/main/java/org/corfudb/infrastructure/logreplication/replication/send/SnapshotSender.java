@@ -88,6 +88,36 @@ public class SnapshotSender {
 
     private boolean snapshotCompleted = false;  // Flag indicating the snapshot sync is completed
 
+    // ACK future of the SNAPSHOT_END message currently being waited for. Package-private for tests.
+    @VisibleForTesting
+    CompletableFuture<LogReplicationEntryMsg> snapshotSyncAck;
+
+    // Time without any progress of the sink's acknowledged sequence number after which the wait for the end of the
+    // snapshot transfer is abandoned. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndAckIdleBudgetMs = DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS;
+
+    // Same, while the data of the snapshot is being sent. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotDataAckIdleBudgetMs = DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS;
+
+    // Progress of the sink's acknowledged sequence number while the data is being sent: the highest number seen
+    // and when it last advanced (or when there was last nothing to wait for), -1 if not started.
+    private volatile long dataAckProgressSeqNum = Address.NON_ADDRESS;
+    private volatile long dataAckLastProgressMs = -1;
+
+    // Time to wait for a single ACK before retransmitting. Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndAckAttemptTimeoutMs = DEFAULT_TIMEOUT_MS;
+
+    // Pause between retransmissions while the sink reports that it has not reached the end marker yet.
+    // Package-private (not final) so tests can shorten it.
+    @VisibleForTesting
+    long snapshotEndRetransmitPauseMs = 1000;
+
+    // State of the wait for the ACK of the end of the snapshot transfer, null when not waiting.
+    private volatile EndAckWait endAckWait;
+
     public SnapshotSender(CorfuRuntime runtime, SnapshotReader snapshotReader, DataSender dataSender,
                           ReadProcessor readProcessor, int snapshotSyncBatchSize, LogReplicationFSM fsm) {
         this.runtime = runtime;
@@ -130,58 +160,6 @@ public class SnapshotSender {
         log.info("Snapshot sync ACK idle budgets :: end={} ms, data={} ms", snapshotEndAckIdleBudgetMs,
                 snapshotDataAckIdleBudgetMs);
     }
-
-    // ACK future of the SNAPSHOT_END message currently being waited for. Package-private for tests.
-    @VisibleForTesting
-    CompletableFuture<LogReplicationEntryMsg> snapshotSyncAck;
-
-    // Time without any progress of the sink's acknowledged sequence number after which the wait for the end of the
-    // snapshot transfer is abandoned. Package-private (not final) so tests can shorten it.
-    @VisibleForTesting
-    long snapshotEndAckIdleBudgetMs = DEFAULT_SNAPSHOT_END_ACK_IDLE_BUDGET_MS;
-
-    // Same, while the data of the snapshot is being sent. Package-private (not final) so tests can shorten it.
-    @VisibleForTesting
-    long snapshotDataAckIdleBudgetMs = DEFAULT_SNAPSHOT_DATA_ACK_IDLE_BUDGET_MS;
-
-    // Progress of the sink's acknowledged sequence number while the data is being sent: the highest number seen
-    // and when it last advanced (or when there was last nothing to wait for), -1 if not started.
-    private volatile long dataAckProgressSeqNum = Address.NON_ADDRESS;
-    private volatile long dataAckLastProgressMs = -1;
-
-    // Time to wait for a single ACK before retransmitting. Package-private (not final) so tests can shorten it.
-    @VisibleForTesting
-    long snapshotEndAckAttemptTimeoutMs = DEFAULT_TIMEOUT_MS;
-
-    // Pause between retransmissions while the sink reports that it has not reached the end marker yet.
-    // Package-private (not final) so tests can shorten it.
-    @VisibleForTesting
-    long snapshotEndRetransmitPauseMs = 1000;
-
-    /**
-     * State of the wait for the ACK of the end of the snapshot transfer, null when not waiting.
-     *
-     * The wait is split in steps, one per {@link #transmit} call, so the thread of the (shared) worker pool is given
-     * back between steps, as it is while the data is being sent.
-     */
-    private static final class EndAckWait {
-        // Sequence number of the end marker
-        final long endSeqNum;
-        // Highest sequence number the sink acknowledged so far
-        long highestSeqNum;
-        // Highest sequence number at the last time the sink made progress, and when that was
-        long progressSeqNum;
-        long lastProgressMs;
-
-        EndAckWait(long endSeqNum, long highestSeqNum) {
-            this.endSeqNum = endSeqNum;
-            this.highestSeqNum = highestSeqNum;
-            this.progressSeqNum = highestSeqNum;
-            this.lastProgressMs = System.currentTimeMillis();
-        }
-    }
-
-    private volatile EndAckWait endAckWait;
 
     /**
      * Initiate Snapshot Sync, this entails reading and sending data for a given snapshot.
@@ -585,5 +563,28 @@ public class SnapshotSender {
 
     public void updateTopologyConfigId(long topologyConfigId) {
         dataSenderBufferManager.updateTopologyConfigId(topologyConfigId);
+    }
+
+    /**
+     * State of the wait for the ACK of the end of the snapshot transfer.
+     *
+     * The wait is split in steps, one per {@link #transmit} call, so the thread of the (shared) worker pool is given
+     * back between steps, as it is while the data is being sent.
+     */
+    private static final class EndAckWait {
+        // Sequence number of the end marker
+        final long endSeqNum;
+        // Highest sequence number the sink acknowledged so far
+        long highestSeqNum;
+        // Highest sequence number at the last time the sink made progress, and when that was
+        long progressSeqNum;
+        long lastProgressMs;
+
+        EndAckWait(long endSeqNum, long highestSeqNum) {
+            this.endSeqNum = endSeqNum;
+            this.highestSeqNum = highestSeqNum;
+            this.progressSeqNum = highestSeqNum;
+            this.lastProgressMs = System.currentTimeMillis();
+        }
     }
 }

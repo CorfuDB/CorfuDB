@@ -104,7 +104,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     // ------------------------------------------------------------------------------------------------------
 
     @Test
-    public void firstSnapshotStart_isAdmittedRecordedAndStartsTheSync() {
+    public void firstSnapshotStartIsAdmittedRecordedAndStartsTheSync() {
         assertThat(sink.receive(start(SYNC_A, BASE_SNAPSHOT))).isNull();
 
         assertThat(sink.getRxState()).isEqualTo(RxState.SNAPSHOT_SYNC);
@@ -114,7 +114,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void startsUpToMaxCopies_areAdmitted_theNextIsDenied() {
+    public void startsUpToMaxCopiesAreAdmittedTheNextIsDenied() {
         useGate(3);
 
         for (int i = 0; i < 3; i++) {
@@ -132,7 +132,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void deniedStart_isAdmittedWhenItIsResentAfterTheLogWasTrimmed() {
+    public void deniedStartIsAdmittedWhenItIsResentAfterTheLogWasTrimmed() {
         useGate(2);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         sink.receive(start(UUID.randomUUID(), BASE_SNAPSHOT + 1));
@@ -155,7 +155,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void deniedStart_isAdmittedAfterMaxHold_whenTheLogIsNeverTrimmed() throws Exception {
+    public void deniedStartIsAdmittedAfterMaxHoldWhenTheLogIsNeverTrimmed() throws Exception {
         sink.setAdmissionGate(new SnapshotAdmissionGate(true, 1, 1000), NEVER);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
 
@@ -170,7 +170,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void duplicateOfTheAdmittedStart_isNotCountedAsAnotherAttempt() {
+    public void duplicateOfTheAdmittedStartIsNotCountedAsAnotherAttempt() {
         useGate(3);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
@@ -181,7 +181,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void gateDisabled_admitsEveryStartWithoutAccounting() {
+    public void gateDisabledAdmitsEveryStartWithoutAccounting() {
         sink.setAdmissionGate(new SnapshotAdmissionGate(false, 1, 1000), NEVER);
 
         for (int i = 0; i < 5; i++) {
@@ -194,7 +194,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void accountingCannotBeRead_startIsDroppedAndAdmittedOnceItCan() {
+    public void accountingCannotBeReadStartIsDroppedAndAdmittedOnceItCan() {
         doThrow(new IllegalStateException("store unavailable")).when(metadataManager).getSnapshotAdmissionRecord();
 
         assertThat(sink.receive(start(SYNC_A, BASE_SNAPSHOT))).isNull();
@@ -207,7 +207,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void logTailCannotBeRead_startIsDropped() {
+    public void logTailCannotBeReadStartIsDropped() {
         when(addressSpaceView.getLogTail()).thenThrow(new IllegalStateException("sequencer unavailable"));
 
         assertThat(sink.receive(start(SYNC_A, BASE_SNAPSHOT))).isNull();
@@ -217,7 +217,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void trimMarkCannotBeRead_isNotTakenAsReclaimed() {
+    public void trimMarkCannotBeReadIsNotTakenAsReclaimed() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         when(addressSpaceView.getTrimMark()).thenThrow(new IllegalStateException("log unit unavailable"));
@@ -228,7 +228,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void startWhileApplying_isDroppedBeforeTheGateIsConsulted() {
+    public void startWhileApplyingIsDroppedBeforeTheGateIsConsulted() {
         sink.getOngoingApply().set(true);
 
         assertThat(sink.receive(start(SYNC_A, BASE_SNAPSHOT))).isNull();
@@ -242,7 +242,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     // ------------------------------------------------------------------------------------------------------
 
     @Test
-    public void deniedStart_leavesTheTransferOfTheEarlierAttempt_soItsDataIsNotAcknowledgedAnymore() {
+    public void deniedStartLeavesTheTransferOfTheEarlierAttemptSoItsDataIsNotAcknowledgedAnymore() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         assertThat(sink.getRxState()).isEqualTo(RxState.SNAPSHOT_SYNC);
@@ -256,7 +256,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void deniedStart_neverInterruptsAnApply() throws Exception {
+    public void deniedStartNeverInterruptsAnApply() throws Exception {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         setWriterPhase("APPLY_PHASE");
@@ -267,7 +267,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void dataOfADeniedAttempt_isNeitherAppliedNorAcknowledged() {
+    public void dataOfADeniedAttemptIsNeitherAppliedNorAcknowledged() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         sink.receive(start(SYNC_B, BASE_SNAPSHOT + 1));
@@ -279,7 +279,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void dataOfAnotherSyncWhileTransferring_isDroppedNotAcknowledgedWithTheCurrentAttemptsProgress() {
+    public void dataOfAnotherSyncWhileTransferringIsDroppedNotAcknowledgedWithTheCurrentAttemptsProgress() {
         // The sync id is not checked by the buffer manager, which acknowledges with its own sequence number: without
         // the fence the sender would see its messages acknowledged and evict them without the sink having them.
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
@@ -292,7 +292,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void endMarkerOfTheCurrentSyncOutsideSnapshotSync_isNotAcknowledgedWhenTheTransferDidNotFinish() {
+    public void endMarkerOfTheCurrentSyncOutsideSnapshotSyncIsNotAcknowledgedWhenTheTransferDidNotFinish() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         sink.receive(start(SYNC_B, BASE_SNAPSHOT + 1));   // denied: the sink leaves SNAPSHOT_SYNC
@@ -302,13 +302,13 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void endMarkerAfterARestart_isDroppedWithoutFailing() {
+    public void endMarkerAfterARestartIsDroppedWithoutFailing() {
         // A restarted sink has no buffer manager and no current sync: this used to be a NullPointerException
         assertThat(sink.receive(end(SYNC_A, BASE_SNAPSHOT, 3))).isNull();
     }
 
     @Test
-    public void endMarkerOfAnotherBaseSnapshot_isNotAcknowledged() throws Exception {
+    public void endMarkerOfAnotherBaseSnapshotIsNotAcknowledged() throws Exception {
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         setRxState(RxState.LOG_ENTRY_SYNC);
 
@@ -316,7 +316,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void endMarkerOfAnAcknowledgedTransfer_isAcknowledgedAgain_butNotForANewerSync() throws Exception {
+    public void endMarkerOfAnAcknowledgedTransferIsAcknowledgedAgainButNotForANewerSync() throws Exception {
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         LogReplicationEntryMsg firstAck = sink.receive(end(SYNC_A, BASE_SNAPSHOT, 0));
         assertThat(firstAck).isNotNull();
@@ -345,7 +345,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     // ------------------------------------------------------------------------------------------------------
 
     @Test
-    public void deniedStart_requestsReclaimOffTheReplicationThread() throws Exception {
+    public void deniedStartRequestsReclaimOffTheReplicationThread() throws Exception {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         AtomicReference<String> thread = new AtomicReference<>();
@@ -368,7 +368,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void reclaimRequests_areRateLimited() {
+    public void reclaimRequestsAreRateLimited() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
 
@@ -381,7 +381,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void reclaimRequests_areRepeatedOnceTheIntervalElapsed() throws Exception {
+    public void reclaimRequestsAreRepeatedOnceTheIntervalElapsed() throws Exception {
         sink.setAdmissionGate(new SnapshotAdmissionGate(true, 1, NEVER), 50);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
 
@@ -394,7 +394,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void reclaimRequest_isNotStackedWhileOneIsStillRunning() throws Exception {
+    public void reclaimRequestIsNotStackedWhileOneIsStillRunning() throws Exception {
         sink.setAdmissionGate(new SnapshotAdmissionGate(true, 1, NEVER), 1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         CountDownLatch release = new CountDownLatch(1);
@@ -417,7 +417,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void reclaimRequestFailing_doesNotAffectTheSink_andIsRetried() throws Exception {
+    public void reclaimRequestFailingDoesNotAffectTheSinkAndIsRetried() throws Exception {
         sink.setAdmissionGate(new SnapshotAdmissionGate(true, 1, NEVER), 1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         doThrow(new IllegalStateException("plugin failure")).when(plugin).onSnapshotSyncReclaimRequested(runtime);
@@ -431,7 +431,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void noReclaimRequest_whileTheApplyOfAnEarlierTransferIsPending() {
+    public void noReclaimRequestWhileTheApplyOfAnEarlierTransferIsPending() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         transferred = started;   // transferred but not applied: the end of the apply releases the checkpointer
@@ -443,7 +443,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void reclaimRequested_onceTheEarlierTransferIsApplied() {
+    public void reclaimRequestedOnceTheEarlierTransferIsApplied() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         transferred = started;
@@ -455,7 +455,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void noReclaimRequest_whenTheSnapshotStateCannotBeRead() {
+    public void noReclaimRequestWhenTheSnapshotStateCannotBeRead() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         when(metadataManager.getLastStartedSnapshotTimestamp()).thenThrow(new IllegalStateException("store unavailable"));
@@ -466,7 +466,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void afterShutdown_aDeniedStartDoesNotFail_andDoesNotCallThePlugin() {
+    public void afterShutdownADeniedStartDoesNotFailAndDoesNotCallThePlugin() {
         useGate(1);
         sink.receive(start(SYNC_A, BASE_SNAPSHOT));
         sink.shutdown();
@@ -481,7 +481,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     // ------------------------------------------------------------------------------------------------------
 
     @Test
-    public void positiveLongProperty_isParsedOrDefaulted() {
+    public void positiveLongPropertyIsParsedOrDefaulted() {
         Properties props = new Properties();
         props.setProperty("ok", " 42 ");
         props.setProperty("zero", "0");
@@ -498,7 +498,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void admissionConfiguration_malformedValuesFallBackToTheDefaults() {
+    public void admissionConfigurationMalformedValuesFallBackToTheDefaults() {
         Properties props = new Properties();
         props.setProperty("snapshot_admission_gate_enabled", "false");
         props.setProperty("snapshot_admission_max_copies", "lots");
@@ -515,7 +515,7 @@ public class LogReplicationSinkManagerAdmissionTest {
     }
 
     @Test
-    public void defaults_areThreeCopiesFourHoursAndFiveMinutes() {
+    public void defaultsAreThreeCopiesFourHoursAndFiveMinutes() {
         assertThat(readField("admissionGateEnabled")).isEqualTo(true);
         assertThat(readField("admissionMaxCopies")).isEqualTo(3);
         assertThat(readField("admissionMaxHoldMs")).isEqualTo(TimeUnit.HOURS.toMillis(4));
@@ -554,6 +554,8 @@ public class LogReplicationSinkManagerAdmissionTest {
                 .build());
     }
 
+    // The tests set and read private state of the class under test, without adding production accessors for it.
+    @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
     private Object readField(String name) {
         try {
             Field field = LogReplicationSinkManager.class.getDeclaredField(name);
@@ -564,13 +566,15 @@ public class LogReplicationSinkManagerAdmissionTest {
         }
     }
 
+    // The tests set and read private state of the class under test, without adding production accessors for it.
+    @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
     private void setRxState(RxState state) throws Exception {
         Field field = LogReplicationSinkManager.class.getDeclaredField("rxState");
         field.setAccessible(true);
         field.set(sink, state);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    @SuppressWarnings({"unchecked", "rawtypes", "PMD.AvoidAccessibilityAlteration"})
     private void setWriterPhase(String phase) throws Exception {
         Field writerField = LogReplicationSinkManager.class.getDeclaredField("snapshotWriter");
         writerField.setAccessible(true);

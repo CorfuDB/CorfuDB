@@ -19,6 +19,10 @@ import java.util.function.LongSupplier;
 @Slf4j
 public final class SnapshotAdmissionGate {
 
+    private final boolean enabled;
+    private final int maxCopies;
+    private final long maxHoldMs;
+
     public enum Verdict {
         /** The attempt is admitted. */
         ADMIT,
@@ -53,10 +57,6 @@ public final class SnapshotAdmissionGate {
         /** Whether the trim mark proved that all copies before the latest one were reclaimed. */
         boolean reclaimed;
     }
-
-    private final boolean enabled;
-    private final int maxCopies;
-    private final long maxHoldMs;
 
     public SnapshotAdmissionGate(boolean enabled, int maxCopies, long maxHoldMs) {
         if (maxCopies < 1) {
